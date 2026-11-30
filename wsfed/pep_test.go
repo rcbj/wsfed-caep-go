@@ -1,6 +1,8 @@
 // SPDX-FileCopyrightText: 2026 Iya CyberSecurity Solutions, LLC
 // SPDX-License-Identifier: MIT
 
+//go:build iyapep
+
 package wsfed_test
 
 import (
@@ -265,7 +267,7 @@ func TestTheReceiverRefusesATlsClientKeyThatIsThePepKey(t *testing.T) {
 	defer party.Stop()
 	_, err = wsfed.NewSignalsReceiver("http://127.0.0.1:9", func([]string, *wsfed.SignalEvent) error { return nil }, &wsfed.ReceiverOptions{
 		TLS: &wsfed.TLSConfig{Key: stubidp.IdPKey, Cert: stubidp.IdPCert},
-		Pep: party.Pep(),
+		Pep: party.EmbeddedPEP(),
 	})
 	rejects(t, err, "config", "the receiver's TLS client key is pep.assertionKey")
 	if party.Pep().Config().Mode != pep.ModeCentral {
@@ -273,7 +275,7 @@ func TestTheReceiverRefusesATlsClientKeyThatIsThePepKey(t *testing.T) {
 	}
 	_, err = wsfed.NewSignalsReceiver("http://127.0.0.1:9", func([]string, *wsfed.SignalEvent) error { return nil }, &wsfed.ReceiverOptions{
 		TLS: &wsfed.TLSConfig{Key: "not a key\n"},
-		Pep: party.Pep(),
+		Pep: party.EmbeddedPEP(),
 	})
 	rejects(t, err, "config", "could not be thumbprinted")
 }
@@ -527,7 +529,7 @@ func TestTheReceiverAddsTheApplicationAndThePersonAndRemovesTheLastSignIn(t *tes
 	stub := newTx(t)
 	party := quietParty(t, "local", nil)
 	receiver, err := wsfed.NewSignalsReceiver(stub.server.URL, func([]string, *wsfed.SignalEvent) error { return nil }, &wsfed.ReceiverOptions{
-		PollIntervalMs: 60000, Pep: party.Pep(), Log: &memLog{},
+		PollIntervalMs: 60000, Pep: party.EmbeddedPEP(), Log: &memLog{},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -580,7 +582,7 @@ func TestARefusedSubjectCallIsCountedAndDoesNotFailTheSignIn(t *testing.T) {
 	stub := newTx(t)
 	party := quietParty(t, "local", nil)
 	receiver, err := wsfed.NewSignalsReceiver(stub.server.URL, func([]string, *wsfed.SignalEvent) error { return nil }, &wsfed.ReceiverOptions{
-		PollIntervalMs: 60000, Pep: party.Pep(), Log: &memLog{},
+		PollIntervalMs: 60000, Pep: party.EmbeddedPEP(), Log: &memLog{},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -613,7 +615,7 @@ func TestSubjectCallsAreSkippedWhenTheTransmitterHasNoEndpoint(t *testing.T) {
 	stub.mu.Unlock()
 	party := quietParty(t, "local", nil)
 	receiver, err := wsfed.NewSignalsReceiver(stub.server.URL, func([]string, *wsfed.SignalEvent) error { return nil }, &wsfed.ReceiverOptions{
-		PollIntervalMs: 60000, Pep: party.Pep(), Log: &memLog{},
+		PollIntervalMs: 60000, Pep: party.EmbeddedPEP(), Log: &memLog{},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -642,7 +644,7 @@ func TestAReusedStreamGetsThePolicyEventAndARefusalStillStarts(t *testing.T) {
 	stub.mu.Unlock()
 	party := quietParty(t, "local", nil)
 	receiver, err := wsfed.NewSignalsReceiver(stub.server.URL, func([]string, *wsfed.SignalEvent) error { return nil }, &wsfed.ReceiverOptions{
-		PollIntervalMs: 60000, Pep: party.Pep(), Log: &memLog{},
+		PollIntervalMs: 60000, Pep: party.EmbeddedPEP(), Log: &memLog{},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -665,7 +667,7 @@ func TestAReusedStreamGetsThePolicyEventAndARefusalStillStarts(t *testing.T) {
 	}}
 	stub.mu.Unlock()
 	again, err := wsfed.NewSignalsReceiver(stub.server.URL, func([]string, *wsfed.SignalEvent) error { return nil }, &wsfed.ReceiverOptions{
-		PollIntervalMs: 60000, Pep: party.Pep(), Log: &memLog{},
+		PollIntervalMs: 60000, Pep: party.EmbeddedPEP(), Log: &memLog{},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -680,7 +682,7 @@ func TestThePolicyEventReachesThePepAndTheStreamStateFollowsThePoll(t *testing.T
 	stub := newTx(t)
 	party := quietParty(t, "local", nil)
 	receiver, err := wsfed.NewSignalsReceiver(stub.server.URL, func([]string, *wsfed.SignalEvent) error { return nil }, &wsfed.ReceiverOptions{
-		PollIntervalMs: 60000, Pep: party.Pep(), Log: &memLog{},
+		PollIntervalMs: 60000, Pep: party.EmbeddedPEP(), Log: &memLog{},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -729,7 +731,7 @@ func TestThePolicyEventReachesThePepAndTheStreamStateFollowsThePoll(t *testing.T
 func TestCentralWithoutAPermitCacheDoesNotAskForThePolicyEvent(t *testing.T) {
 	party := quietParty(t, "central", nil)
 	receiver, err := wsfed.NewSignalsReceiver("http://127.0.0.1:9", func([]string, *wsfed.SignalEvent) error { return nil }, &wsfed.ReceiverOptions{
-		Pep: party.Pep(),
+		Pep: party.EmbeddedPEP(),
 	})
 	if err != nil {
 		t.Fatal(err)
