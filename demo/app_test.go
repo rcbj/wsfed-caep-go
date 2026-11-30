@@ -178,7 +178,7 @@ func TestSignInCleanupAndLogout(t *testing.T) {
 	}
 }
 
-func TestLiveStatusRecordsEventsAndSessionRevokedEndsTheOneSession(t *testing.T) {
+func TestLiveStatusRecordsEventsAndSessionRevokedEndsThePersonsSession(t *testing.T) {
 	rp, err := wsfed.Create(map[string]any{
 		"realm": "https://rp.test/", "replyUrl": "https://rp.test/wsfed",
 		"privateKey": stubidp.RPKey, "certificate": stubidp.RPCert,
@@ -235,13 +235,19 @@ func TestLiveStatusRecordsEventsAndSessionRevokedEndsTheOneSession(t *testing.T)
 	if len(events) != 1 || events[0].(map[string]any)["type"] != wsfed.Event["credential_change"] || events[0].(map[string]any)["jti"] != "jti-1" {
 		t.Fatal(got)
 	}
-	app.Remember(&wsfed.SignalEvent{Type: wsfed.Event["session_revoked"], JTI: "jti-2"})
+	// A session-revoked naming nobody signed in leaves the session; one
+	// naming the person ends it.
+	app.Remember(&wsfed.SignalEvent{Type: wsfed.Event["session_revoked"], JTI: "jti-x", Subject: map[string]string{"person": "urn:uuid:carol"}})
+	if got := live(); got["signedIn"] != true {
+		t.Fatal("a session-revoked about another person ended this one", got)
+	}
+	app.Remember(&wsfed.SignalEvent{Type: wsfed.Event["session_revoked"], JTI: "jti-2", Subject: map[string]string{"person": "urn:uuid:alice"}})
 	got = live()
 	if got["signedIn"] != false || got["subject"] != nil {
 		t.Fatal(got)
 	}
 	events = got["events"].([]any)
-	if len(events) != 2 || events[1].(map[string]any)["type"] != wsfed.Event["session_revoked"] || events[1].(map[string]any)["jti"] != "jti-2" {
+	if len(events) != 3 || events[2].(map[string]any)["type"] != wsfed.Event["session_revoked"] || events[2].(map[string]any)["jti"] != "jti-2" {
 		t.Fatal(got)
 	}
 }

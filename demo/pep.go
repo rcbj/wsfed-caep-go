@@ -22,10 +22,10 @@ func (a *App) enforce(sid, action, resourceType, resourceID string) (int, []head
 	}
 	access := pep.Access{}.Of(action, resourceType, resourceID)
 	var decision pep.Decision
-	if a.Receiver == nil {
+	if receiver := a.receiver(); receiver == nil {
 		decision = a.RP.Decide(who, access)
 	} else {
-		decision = a.RP.DecideSession(a.Receiver, sid, who, access)
+		decision = a.RP.DecideSession(receiver, sid, who, access)
 	}
 	var body string
 	if decision.IsPermit() {

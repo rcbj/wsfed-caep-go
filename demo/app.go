@@ -20,6 +20,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/rcbj/wsfed-caep-go/wsfed"
 )
@@ -37,15 +38,27 @@ func init() {
 // signedIn, subject, receiver, and the accepted Shared Signals events (type and jti). It never
 // includes tokens or assertions.
 type App struct {
-	RP            *wsfed.RelyingParty
+	RP *wsfed.RelyingParty
+	// Receiver is set before the App serves its first request; read it
+	// through receiver().
 	Receiver      *wsfed.SignalsReceiver
 	mu            sync.Mutex
-	sessions      map[string]*wsfed.Login
+	sessions      map[string]*demoSession
 	events        [][2]string
 	receiverState string
 	secret        []byte
 	replyPath     string
 	secure        string
+}
+
+// SessionLifetime is how long a demo sign-in lasts, as in the other demos;
+// a sign-in whose assertion names an earlier session end ends then.
+const SessionLifetime = 8 * time.Hour
+
+// demoSession is one local sign-in and when it ends.
+type demoSession struct {
+	login   *wsfed.Login
+	expires time.Time
 }
 
 func New(rp *wsfed.RelyingParty, receiver *wsfed.SignalsReceiver) *App {
@@ -60,7 +73,7 @@ func New(rp *wsfed.RelyingParty, receiver *wsfed.SignalsReceiver) *App {
 	if reply != nil && reply.Scheme == "https" {
 		secure = "; Secure"
 	}
-	return &App{RP: rp, Receiver: receiver, sessions: map[string]*wsfed.Login{}, receiverState: "not configured", secret: secret, replyPath: path, secure: secure}
+	return &App{RP: rp, Receiver: receiver, sessions: map[string]*demoSession{}, receiverState: "not configured", secret: secret, replyPath: path, secure: secure}
 }
 
 func sign(secret []byte, value string) string {
@@ -113,13 +126,61 @@ func (a *App) Drop(id string) {
 	a.mu.Unlock()
 }
 
+// session is a live sign-in, or nil. An expired one is dropped here.
 func (a *App) session(id string) *wsfed.Login {
 	if id == "" {
 		return nil
 	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	return a.sessions[id]
+	held := a.sessions[id]
+	if held == nil {
+		return nil
+	}
+	if !time.Now().Before(held.expires) {
+		delete(a.sessions, id)
+		return nil
+	}
+	return held.login
+}
+
+// addSession keeps a new sign-in and sweeps the expired ones, so the map
+// holds only sign-ins that are still live and cannot grow without bound.
+func (a *App) addSession(id string, login *wsfed.Login) time.Time {
+	now := time.Now()
+	expires := now.Add(SessionLifetime)
+	if login != nil && login.SessionNotOnOrAfter != nil && login.SessionNotOnOrAfter.Before(expires) {
+		expires = *login.SessionNotOnOrAfter
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	for other, held := range a.sessions {
+		if !now.Before(held.expires) {
+			delete(a.sessions, other)
+		}
+	}
+	a.sessions[id] = &demoSession{login: login, expires: expires}
+	return expires
+}
+
+func (a *App) receiver() *wsfed.SignalsReceiver {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.Receiver
+}
+
+// sessionIsSubject reports whether an event's subject names the person
+// signed in: their person attribute, or their email address.
+func sessionIsSubject(login *wsfed.Login, subject map[string]string) bool {
+	if login == nil {
+		return false
+	}
+	tracked := wsfed.TrackedFrom("", login, "", nil)
+	if person := subject["person"]; person != "" && person == tracked.Person {
+		return true
+	}
+	email := strings.ToLower(subject["email"])
+	return email != "" && email == strings.ToLower(tracked.Email)
 }
 
 // SetReceiverState is what GET /live-status reports as receiver.
@@ -136,13 +197,17 @@ func (a *App) Remember(event *wsfed.SignalEvent) {
 	// iya-sts main sets the WS-Federation assertion's SessionIndex to the
 	// assertion id. The CAEP session-revoked subject names the sign-on
 	// session instead, so the index finds nobody and the end callback is not
-	// asked to drop this login. This demo has that one session.
+	// asked to drop this login. This demo then ends the sessions of the
+	// person the event names, and nobody else's; every signed-in user still
+	// sees every event on /live-status.
 	var ids []string
 	if event.Type == wsfed.Event["session_revoked"] && len(event.Sessions) == 0 {
-		for id := range a.sessions {
-			ids = append(ids, id)
+		for id, held := range a.sessions {
+			if sessionIsSubject(held.login, event.Subject) {
+				ids = append(ids, id)
+				delete(a.sessions, id)
+			}
 		}
-		a.sessions = map[string]*wsfed.Login{}
 	}
 	receiver := a.Receiver
 	a.mu.Unlock()
@@ -232,8 +297,8 @@ func (a *App) Handle(method, target string, headers map[string]string, body []by
 	if path == a.replyPath && a.RP.IsSignOutCleanup(wsfed.ReplyRequest{Method: method, URL: target}) {
 		if sid != "" {
 			a.Drop(sid)
-			if a.Receiver != nil {
-				a.Receiver.Untrack(sid)
+			if receiver := a.receiver(); receiver != nil {
+				receiver.Untrack(sid)
 			}
 		}
 		return 200, []header{{"content-type", "image/gif"}, {"set-cookie", "sid=; Path=/; HttpOnly; Max-Age=0" + a.secure}}, gifBytes
@@ -249,11 +314,9 @@ func (a *App) Handle(method, target string, headers map[string]string, body []by
 			return 400, []header{{"content-type", "text/plain"}}, []byte("Sign-in failed.")
 		}
 		sessionID := tokenURL(24)
-		a.mu.Lock()
-		a.sessions[sessionID] = who
-		a.mu.Unlock()
-		if a.Receiver != nil {
-			a.Receiver.Track(sessionID, who, nil)
+		expires := a.addSession(sessionID, who)
+		if receiver := a.receiver(); receiver != nil {
+			receiver.Track(sessionID, who, &expires)
 		}
 		next := "/"
 		if who.RelayState != nil && strings.HasPrefix(*who.RelayState, "/") && !strings.HasPrefix(*who.RelayState, "//") {
@@ -262,14 +325,14 @@ func (a *App) Handle(method, target string, headers map[string]string, body []by
 		return 303, []header{
 			{"location", next},
 			{"set-cookie", a.pending("", 0)},
-			{"set-cookie", fmt.Sprintf("sid=%s; Path=/; HttpOnly; SameSite=Lax%s", sign(a.secret, sessionID), a.secure)},
+			{"set-cookie", fmt.Sprintf("sid=%s; Path=/; HttpOnly; SameSite=Lax%s; Max-Age=%d", sign(a.secret, sessionID), a.secure, int(time.Until(expires).Seconds()))},
 		}, nil
 	}
 	if path == "/logout" && method == "POST" {
 		if sid != "" {
 			a.Drop(sid)
-			if a.Receiver != nil {
-				a.Receiver.Untrack(sid)
+			if receiver := a.receiver(); receiver != nil {
+				receiver.Untrack(sid)
 			}
 		}
 		replyURL, _ := url.Parse(a.RP.Config.ReplyURL)
@@ -538,6 +601,29 @@ func EndpointsFor(realm, reply, public string, given bool, port int) (string, st
 	return realm, reply
 }
 
+// BuildOnce wraps the App's builder for Serve. The App is built by the
+// first request that finds the configuration ready, and only once:
+// concurrent first requests wait for that one build and share its App. A
+// failed build is not kept, so a request after the install script has run
+// builds it then.
+func BuildOnce(build func() (*App, error)) func() (*App, error) {
+	var mu sync.Mutex
+	var built *App
+	return func() (*App, error) {
+		mu.Lock()
+		defer mu.Unlock()
+		if built != nil {
+			return built, nil
+		}
+		app, err := build()
+		if err != nil {
+			return nil, err
+		}
+		built = app
+		return app, nil
+	}
+}
+
 // Main runs the demo HTTP server.
 func Main(argv []string) int {
 	port := 3000
@@ -559,11 +645,7 @@ func Main(argv []string) int {
 		return 1
 	}
 	path := configPath(argv)
-	var holder *App
-	err = Serve(port, func() (*App, error) {
-		if holder != nil {
-			return holder, nil
-		}
+	err = Serve(port, BuildOnce(func() (*App, error) {
 		party, raw, err := LoadParty(path, port, public, given)
 		if err != nil {
 			return nil, err
@@ -630,9 +712,8 @@ func Main(argv []string) int {
 				}
 			}
 		}
-		holder = app
 		return app, nil
-	})
+	}))
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err.Error())
 		return 1
