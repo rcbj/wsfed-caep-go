@@ -10,8 +10,6 @@ import (
 	"os"
 	"strings"
 	"time"
-
-	pep "github.com/rcbj/iya-pep-go"
 )
 
 const maxRelayState = 1024
@@ -51,7 +49,7 @@ type RelyingParty struct {
 	Config *Resolved
 	Idp    *IdPMetadata
 	replay *MemoryReplayCache
-	pep    *pep.Pep
+	pep    EmbeddedPEP
 }
 
 // Create resolves config and reads the identity provider's metadata.
@@ -84,79 +82,6 @@ func FromFile(path string, overrides map[string]any) (*RelyingParty, error) {
 		return nil, err
 	}
 	return party, nil
-}
-
-// Pep is the embedded PEP when the configuration has a pep section.
-func (rp *RelyingParty) Pep() *pep.Pep {
-	if rp == nil {
-		return nil
-	}
-	return rp.pep
-}
-
-// Stop ends the embedded PEP. Safe when none was started.
-func (rp *RelyingParty) Stop() {
-	if rp != nil && rp.pep != nil {
-		rp.pep.Stop()
-	}
-}
-
-// Decide asks the embedded PEP. With no pep section the answer is
-// Unavailable: nothing here permits by default. A failure is Unavailable,
-// never an error.
-func (rp *RelyingParty) Decide(login *Login, access pep.Access) pep.Decision {
-	if rp == nil || rp.pep == nil {
-		return pep.Unavailable("no pep section is configured")
-	}
-	return rp.pep.Decide(PepSubject(login), access)
-}
-
-// DecideSession is Decide for the sign-in kept under localID and tracked
-// with receiver. An ended identity-provider session, or one this receiver
-// is not tracking, is a Deny and the PEP is not asked.
-func (rp *RelyingParty) DecideSession(receiver *SignalsReceiver, localID string, login *Login, access pep.Access) pep.Decision {
-	if sessionEnded(login) {
-		return pep.Deny("the identity provider's session has ended")
-	}
-	if receiver == nil || !receiver.IsTracked(localID) {
-		return pep.Deny("no signed-in session")
-	}
-	return rp.Decide(login, access)
-}
-
-func (rp *RelyingParty) startPep() error {
-	if rp.Config == nil || rp.Config.Pep == nil {
-		return nil
-	}
-	issuer := ""
-	if rp.Idp != nil {
-		issuer = rp.Idp.EntityID
-	}
-	cfg, err := (*pep.PepConfig)(nil).FromJSON(rp.Config.Pep, issuer, rp.Config.Realm)
-	if err != nil {
-		return fail("config", pepDetail(err))
-	}
-	built, err := pep.Create(cfg)
-	if err != nil {
-		return fail("config", pepDetail(err))
-	}
-	if rp.Config.PrivateKeyPEM != "" {
-		thumb, ok := pep.PEMThumbprint(rp.Config.PrivateKeyPEM)
-		if !ok {
-			built.Stop()
-			return fail("config", "the relying party's privateKey could not be thumbprinted, so it cannot be checked against pep.assertionKey")
-		}
-		if thumb == built.KeyThumbprint() {
-			built.Stop()
-			return fail("config", "pep.assertionKey is the relying party's privateKey (its signing and decryption key); the PEP needs a key of its own")
-		}
-	}
-	if err := built.Start(); err != nil {
-		built.Stop()
-		return fail("config", pepDetail(err))
-	}
-	rp.pep = built
-	return nil
 }
 
 // RefreshMetadata reads idpMetadata again.

@@ -33,9 +33,36 @@ docker run --rm --user "$(id -u):$(id -g)" \
   wsfed-caep metadata --config demo/wsfed.json
 ```
 
-The generated certificate's common name defaults to `wsfed-caep-go relying party` plus the realm, cut at 64 characters. A `pep` section embeds the iya-sts PEP (`github.com/rcbj/iya-pep-go`). `pdpUrl` defaults to the identity provider's entityID and `application` to the realm. Only a Permit is HTTP 200; a Deny and every failure are 403. See `docs/remote-pep.md`.
+The generated certificate's common name defaults to `wsfed-caep-go relying party` plus the realm, cut at 64 characters.
 
 **Plain http.** Federation metadata from a URL and every Shared Signals transmitter call (configuration, JWKS, stream, poll) use https. A plain `http://` URL is refused before any connection unless its host is loopback (`127.0.0.0/8`, `::1`, `localhost`), because metadata carries the signing keys and Shared Signals carry SETs and the bearer token. Redirects are not followed. A URL with userinfo is never loopback, and a URL holding whitespace or a control character is refused. The `*WsFedError` keeps the fetch's code (`metadata`, `ssf`) and its message names the scheme and host only. There is no opt-out. The relying party's own realm and reply URL may stay http: they are never fetched.
+
+## Embedded PEP (build tag `iyapep`)
+
+Ask iya-sts's authorization policy whether a signed-in person may act on a resource, through the embedded Remote PEP (the shared [`iya-pep-go`](https://github.com/rcbj/iya-pep-go) module; iya-sts [#1206](https://github.com/rcbj/iya-sts/issues/1206)). **[docs/remote-pep.md](docs/remote-pep.md) is the full guide**: setting up iya-sts, choosing `central` or `local`, every configuration member, obligations, policy-change events, operating it and troubleshooting.
+
+The PEP is optional, as the Rust library's `pep` feature is. It is compiled only with the `iyapep` build tag, and without it nothing links `github.com/rcbj/iya-pep-go`. A `pep` section in a build without the tag is refused when the relying party is created: `pep is configured, and this build has no embedded PEP: build with -tags iyapep (github.com/rcbj/iya-pep-go)`. `go.mod` pins the module to one commit. Both modes, `central` (AuthZEN at iya-sts) and `local` (decided in process), are compiled in with the tag.
+
+```bash
+go build -tags iyapep ./...
+```
+
+```json
+"pep": { "name": "pep-orders", "mode": "local", "assertionKey": "pep-key.pem" }
+```
+
+```go
+decision := party.DecideSession(receiver, sessionID, login, pep.Access{}.Of("read", "order", "42"))
+status := decision.HTTPStatus() // 200 for a Permit, 403 for anything else
+switch decision.Kind() {
+case pep.KindPermit:
+	// discharge decision.Obligations(), then serve
+default:
+	// pep.KindDeny or pep.KindUnavailable: 403, fail closed, never a Permit
+}
+```
+
+`pdpUrl` defaults to the identity provider's entityID and `application` to the realm. Give the signals receiver `ReceiverOptions{Pep: party.EmbeddedPEP()}` so a `local` PEP hears of policy changes. The PEP's key must be its own: one that is `privateKey` or the receiver's TLS client key is refused.
 
 ## Tests
 
@@ -45,7 +72,7 @@ docker build --target test .
 
 The suite runs in a container.
 
-`go test` covers the stub IdP (a signed SAML assertion the library accepts), replay, metadata, the self-signed certificate, the SSF poll receiver, the setup script's signals behavior, the demo handler, and the `idpCa` trust chain (`wsfed/trust_chain_test.go`: the install script writes the whole four-certificate chain to the file `idpCa` names, and the library trusts that file, verifies the host name, and refuses a forged leaf in front of the real CA certificates). No live iya-sts.
+`go test ./...` and `go test -tags iyapep ./...` (the test stage runs both; the embedded PEP's tests run with the tag and never skip) cover the stub IdP (a signed SAML assertion the library accepts), replay, metadata, the self-signed certificate, the SSF poll receiver, the setup script's signals behavior, the demo handler, and the `idpCa` trust chain (`wsfed/trust_chain_test.go`: the install script writes the whole four-certificate chain to the file `idpCa` names, and the library trusts that file, verifies the host name, and refuses a forged leaf in front of the real CA certificates). No live iya-sts.
 
 ## Live sign-in
 

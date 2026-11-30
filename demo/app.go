@@ -21,7 +21,6 @@ import (
 	"strings"
 	"sync"
 
-	pep "github.com/rcbj/iya-pep-go"
 	"github.com/rcbj/wsfed-caep-go/wsfed"
 )
 
@@ -175,7 +174,7 @@ func (a *App) liveStatus(sid string) (int, []header, []byte) {
 		"receiver": state,
 		"events":   events,
 	}
-	if mapped := wsfed.StatusMap(a.RP.Pep()); mapped != nil {
+	if mapped := a.RP.PepStatus(); mapped != nil {
 		status["pep"] = mapped
 	}
 	body, _ := json.Marshal(status)
@@ -322,48 +321,8 @@ func (a *App) Handle(method, target string, headers map[string]string, body []by
 	return 404, []header{{"content-type", "text/plain"}}, []byte("Not found")
 }
 
-func (a *App) enforce(sid, action, resourceType, resourceID string) (int, []header, []byte) {
-	who := a.session(sid)
-	if who == nil {
-		page := shell("<h1>Sign in</h1><p>Sign in to continue.</p>", nil)
-		return 401, []header{{"content-type", "text/html; charset=utf-8"}}, []byte(page)
-	}
-	access := pep.Access{}.Of(action, resourceType, resourceID)
-	var decision pep.Decision
-	if a.Receiver == nil {
-		decision = a.RP.Decide(who, access)
-	} else {
-		decision = a.RP.DecideSession(a.Receiver, sid, who, access)
-	}
-	var body string
-	if decision.IsPermit() {
-		if resourceType == "order" {
-			note := ""
-			if owed := decision.Obligations(); len(owed) > 0 {
-				note = "<p><small>" + strconv.Itoa(len(owed)) + " obligation(s) to discharge.</small></p>"
-			}
-			body = "<h1>Order " + esc(resourceID) + "</h1><p>The PEP permitted <code>" + esc(action) + "</code>.</p>" + note
-		} else {
-			body = "<h1>Allowed</h1><p class=\"notice\">The PEP permitted it: your <code>attr1</code> is <code>abc123</code>.</p>" +
-				"<p><small>The demo application's policy permits <code>read</code> on <code>attribute-protected</code> " +
-				"when your directory attribute <code>attr1</code> is <code>abc123</code>. The PEP asked iya-sts's PIP for it: " +
-				"it is not in your security token.</small></p>"
-		}
-	} else if decision.Kind() == pep.KindDeny {
-		reason := esc(decision.Why())
-		if resourceType == "order" {
-			body = "<h1>Not allowed</h1><p class=\"problem\">The PEP denied <code>" + esc(action) + "</code> on order " + esc(resourceID) + ": " + reason + "</p>"
-		} else {
-			body = "<h1>Not allowed</h1><p class=\"problem\">The PEP denied it: " + reason + "</p>"
-		}
-	} else {
-		body = "<h1>No decision</h1><p class=\"problem\">The PEP could not decide: " + esc(decision.Why()) + "</p>"
-	}
-	return decision.HTTPStatus(), []header{{"content-type", "text/html; charset=utf-8"}, {"cache-control", "no-store"}}, []byte(shell(body, who))
-}
-
 func (a *App) pepStatus() (int, []header, []byte) {
-	mapped := wsfed.StatusMap(a.RP.Pep())
+	mapped := a.RP.PepStatus()
 	var payload any = map[string]any{"configured": false}
 	if mapped != nil {
 		payload = mapped
@@ -645,7 +604,7 @@ func Main(argv []string) int {
 							app.Drop(id)
 						}
 						return nil
-					}, &wsfed.ReceiverOptions{TLS: tls, PollIntervalMs: interval, AddSubjects: addSubjects, Pep: party.Pep()})
+					}, &wsfed.ReceiverOptions{TLS: tls, PollIntervalMs: interval, AddSubjects: addSubjects, Pep: party.EmbeddedPEP()})
 					if err != nil {
 						app.SetReceiverState("not running: " + err.Error())
 						fmt.Printf("ssf: not started: %s\n", err.Error())

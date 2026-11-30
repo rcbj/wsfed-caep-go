@@ -16,9 +16,12 @@ COPY wsfed wsfed
 COPY stubidp stubidp
 COPY cmd cmd
 COPY scripts scripts
-COPY demo/app.go demo/app_test.go demo/wsfed.json demo/
+COPY demo/app.go demo/app_test.go demo/pep.go demo/pep_off.go demo/wsfed.json demo/
 COPY demo/public demo/public
-RUN go test ./...
+# The embedded PEP is optional, compiled only with the iyapep build tag, so
+# the suite runs twice: without the tag (a pep section is refused and nothing
+# links iya-pep-go) and with it (the PEP tests, which do not skip).
+RUN go test ./... && go test -tags iyapep ./...
 
 FROM golang:1.27-bookworm
 WORKDIR /app
@@ -29,10 +32,11 @@ COPY wsfed wsfed
 COPY stubidp stubidp
 COPY cmd cmd
 # demo/app.go embeds demo/public/styles.css.
-COPY demo/app.go demo/app.go
+COPY demo/app.go demo/pep.go demo/pep_off.go demo/
 COPY demo/public demo/public
-RUN go build -o /usr/local/bin/wsfed-demo ./cmd/wsfed-demo \
- && go build -o /usr/local/bin/wsfed-caep ./cmd/wsfed-caep
+# The demo image carries the embedded PEP.
+RUN go build -tags iyapep -o /usr/local/bin/wsfed-demo ./cmd/wsfed-demo \
+ && go build -tags iyapep -o /usr/local/bin/wsfed-caep ./cmd/wsfed-caep
 COPY scripts scripts
 COPY README.md LICENSE VERSION ./
 # demo/ comes after the build, so a new chain does not rebuild the binaries.

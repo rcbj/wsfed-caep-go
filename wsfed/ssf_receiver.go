@@ -10,8 +10,6 @@ import (
 	"strings"
 	"sync"
 	"time"
-
-	pep "github.com/rcbj/iya-pep-go"
 )
 
 const pollMethod = "urn:ietf:rfc:8936"
@@ -70,8 +68,9 @@ type ReceiverOptions struct {
 	AddSubjects *bool
 	// Pep is the relying party's embedded PEP. When it wants policy events,
 	// the receiver asks for pep-policies-changed and adds the application
-	// subject at Start. The application is never removed.
-	Pep *pep.Pep
+	// subject at Start. The application is never removed. Pass
+	// RelyingParty.EmbeddedPEP().
+	Pep EmbeddedPEP
 }
 
 // SubjectsHealth is what Add Subject and Remove Subject have done. A call is
@@ -107,8 +106,8 @@ type SignalsReceiver struct {
 	maxEvents        int
 	log              Logger
 	addSubjects      bool
-	embedded         *pep.Pep
-	pepStream        *pep.EventStream
+	embedded         EmbeddedPEP
+	pepStream        *string
 	subjectsMu       sync.Mutex
 	subjects         SubjectsHealth
 
@@ -170,20 +169,20 @@ func NewSignalsReceiver(transmitter string, onEnd EndFunc, opts *ReceiverOptions
 	if opts.AddSubjects != nil {
 		addSubjects = *opts.AddSubjects
 	}
-	var embedded *pep.Pep
+	var embedded EmbeddedPEP
 	if opts.Pep != nil {
 		if opts.TLS != nil && opts.TLS.Key != "" {
-			thumb, ok := pep.PEMThumbprint(opts.TLS.Key)
+			same, ok := opts.Pep.keyIs(opts.TLS.Key)
 			if !ok {
 				return nil, fail("config", "the receiver's TLS client key could not be thumbprinted, so it cannot be checked against pep.assertionKey")
 			}
-			if thumb == opts.Pep.KeyThumbprint() {
+			if same {
 				return nil, fail("config", "the receiver's TLS client key is pep.assertionKey; the PEP needs a key of its own")
 			}
 		}
-		if wantsEvents(opts.Pep) {
-			if !contains(events, pep.PoliciesChangedEvent) {
-				events = append(events, pep.PoliciesChangedEvent)
+		if opts.Pep.wantsEvents() {
+			if !contains(events, policiesChangedEvent) {
+				events = append(events, policiesChangedEvent)
 			}
 			embedded = opts.Pep
 		}
@@ -208,8 +207,9 @@ func NewSignalsReceiver(transmitter string, onEnd EndFunc, opts *ReceiverOptions
 	}
 	if embedded != nil {
 		kept := embedded
-		receiver.On(pep.PoliciesChangedEvent, func(event *SignalEvent) error {
-			kept.OnPolicyEvent(policyNode(event.Payload))
+		receiver.On(policiesChangedEvent, func(event *SignalEvent) error {
+			payload, _ := event.Payload.(map[string]any)
+			kept.onPolicyEvent(payload)
 			return nil
 		})
 	}
@@ -576,27 +576,12 @@ func eventNames(value any) []string {
 	return out
 }
 
-func policyNode(payload any) pep.Node {
-	if payload == nil {
-		return pep.ObjectNode(pep.NewObject())
-	}
-	raw, err := json.Marshal(payload)
-	if err != nil {
-		return pep.ObjectNode(pep.NewObject())
-	}
-	node, ok := pep.Load(string(raw))
-	if !ok {
-		return pep.ObjectNode(pep.NewObject())
-	}
-	return node
-}
-
 func streamCarries(stream map[string]any, name string) bool {
 	list, ok := stream[name].([]any)
 	if !ok {
 		return false
 	}
-	return containsAny(list, pep.PoliciesChangedEvent)
+	return containsAny(list, policiesChangedEvent)
 }
 
 func containsAny(list []any, value string) bool {
@@ -642,20 +627,20 @@ func (r *SignalsReceiver) Start() error {
 	}
 	r.stream = stream
 	if r.embedded != nil {
-		state := pep.EventStreamExcluded
+		state := pepStreamExcluded
 		if streamStateRequested(stream) {
-			state = pep.EventStreamRequested
+			state = pepStreamRequested
 		}
 		r.pepStream = &state
-		r.embedded.SetEventStream(r.pepStream)
+		r.embedded.setEventStream(state)
 	}
 	r.running = true
 	r.stop = make(chan struct{})
 	r.done = make(chan struct{})
 	delivered, _ := stream["events_delivered"].([]any)
 	application := ""
-	if r.addSubjects && r.embedded != nil && r.embedded.Config() != nil {
-		application = r.embedded.Config().Application
+	if r.addSubjects && r.embedded != nil {
+		application = r.embedded.application()
 	}
 	r.log.Info(fmt.Sprintf("ssf: polling stream %s at %s, delivering %d event type(s)", stringOf(stream["stream_id"]), stringOf(delivery["endpoint_url"]), len(delivered)))
 	go r.loop()
@@ -679,8 +664,7 @@ func streamStateRequested(stream map[string]any) bool {
 // Stop waits until the background poll loop has finished, or 20 seconds.
 func (r *SignalsReceiver) Stop() {
 	if r.embedded != nil {
-		down := pep.EventStreamDown
-		r.embedded.SetEventStream(&down)
+		r.embedded.setEventStream(pepStreamDown)
 	}
 	r.mu.Lock()
 	r.running = false
@@ -754,10 +738,9 @@ func (r *SignalsReceiver) PollOnce() (bool, error) {
 	result, err := r.pollNow()
 	if r.embedded != nil {
 		if err != nil {
-			down := pep.EventStreamDown
-			r.embedded.SetEventStream(&down)
+			r.embedded.setEventStream(pepStreamDown)
 		} else if r.pepStream != nil {
-			r.embedded.SetEventStream(r.pepStream)
+			r.embedded.setEventStream(*r.pepStream)
 		}
 	}
 	current.result = result

@@ -15,8 +15,6 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-
-	pep "github.com/rcbj/iya-pep-go"
 )
 
 // Resolved is the configuration the relying party runs with.
@@ -39,7 +37,7 @@ type Resolved struct {
 	// Pep is the prepared pep section, or nil when the configuration has none.
 	// pdpUrl and application are filled when the relying party starts, from
 	// the identity provider's entityID and the realm.
-	Pep *pep.Object
+	Pep map[string]any
 	// SsfClientCertificate and SsfClientKey are the receiver's own TLS
 	// identity when the configuration names both. Empty when it names neither.
 	SsfClientCertificate string
