@@ -255,8 +255,8 @@ func (rp *RelyingParty) startPep() error {
 		return nil
 	}
 	issuer := ""
-	if rp.Idp != nil {
-		issuer = rp.Idp.EntityID
+	if meta := rp.Idp(); meta != nil {
+		issuer = meta.EntityID
 	}
 	cfg, err := new(pep.PepConfig).FromMap(rp.Config.Pep, issuer, rp.Config.Realm)
 	if err != nil {

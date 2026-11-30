@@ -109,7 +109,10 @@ type SignalsReceiver struct {
 	embedded         EmbeddedPEP
 	pepStream        *string
 	subjectsMu       sync.Mutex
-	subjects         SubjectsHealth
+	// subjectLocks holds one lock per person tracked or forgotten right now.
+	subjectLocksMu sync.Mutex
+	subjectLocks   map[string]*subjectLock
+	subjects       SubjectsHealth
 
 	mu       sync.Mutex
 	config   map[string]any
@@ -242,11 +245,18 @@ func (r *SignalsReceiver) SubjectsHealth() SubjectsHealth {
 	return r.subjects
 }
 
-// Stream is the poll stream, after Start.
+// Stream is a copy of the poll stream, after Start.
 func (r *SignalsReceiver) Stream() map[string]any {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	return r.stream
+	if r.stream == nil {
+		return nil
+	}
+	copied := make(map[string]any, len(r.stream))
+	for key, value := range r.stream {
+		copied[key] = value
+	}
+	return copied
 }
 
 // Track remembers a local session and, when Add Subject is on and the
@@ -254,6 +264,8 @@ func (r *SignalsReceiver) Stream() map[string]any {
 // A refusal is counted and never fails the sign-in.
 func (r *SignalsReceiver) Track(localID string, login *Login, expiresAt *time.Time) {
 	session := TrackedFrom(localID, login, r.subjectAttribute, expiresAt)
+	unlock := r.lockSubject(session)
+	defer unlock()
 	r.index.Add(session)
 	r.subjectCall(true, session)
 }
@@ -267,6 +279,12 @@ func (r *SignalsReceiver) forget(localID string) {
 	if !ok {
 		return
 	}
+	// The check for the person's other sessions and the Remove Subject are
+	// one step under the person's lock, which Track's Add Subject takes
+	// too: a sign-in racing this sign-out either lands first, and is seen
+	// here, or after the Remove, and adds the person again.
+	unlock := r.lockSubject(session)
+	defer unlock()
 	var others []string
 	if session.Person != "" {
 		others = r.index.ByPerson(session.Person)
@@ -275,6 +293,46 @@ func (r *SignalsReceiver) forget(localID string) {
 	}
 	if len(others) == 0 {
 		r.subjectCall(false, session)
+	}
+}
+
+type subjectLock struct {
+	mu   sync.Mutex
+	refs int
+}
+
+// lockSubject serialises Track and forget for one person (or one email
+// address when the session names no person) and returns the unlock.
+func (r *SignalsReceiver) lockSubject(session Session) func() {
+	key := ""
+	if session.Person != "" {
+		key = "person:" + session.Person
+	} else if session.Email != "" {
+		key = "email:" + strings.ToLower(session.Email)
+	}
+	if key == "" {
+		return func() {}
+	}
+	r.subjectLocksMu.Lock()
+	if r.subjectLocks == nil {
+		r.subjectLocks = map[string]*subjectLock{}
+	}
+	lock := r.subjectLocks[key]
+	if lock == nil {
+		lock = &subjectLock{}
+		r.subjectLocks[key] = lock
+	}
+	lock.refs++
+	r.subjectLocksMu.Unlock()
+	lock.mu.Lock()
+	return func() {
+		lock.mu.Unlock()
+		r.subjectLocksMu.Lock()
+		lock.refs--
+		if lock.refs == 0 {
+			delete(r.subjectLocks, key)
+		}
+		r.subjectLocksMu.Unlock()
 	}
 }
 
@@ -466,7 +524,9 @@ func (r *SignalsReceiver) jwks(force bool) ([]map[string]any, error) {
 }
 
 func (r *SignalsReceiver) ensureStream() (map[string]any, error) {
+	r.mu.Lock()
 	endpoint := stringOf(r.config["configuration_endpoint"])
+	r.mu.Unlock()
 	status, parsed, err := r.call("GET", endpoint, nil)
 	if err != nil {
 		return nil, err
