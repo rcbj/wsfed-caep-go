@@ -246,6 +246,75 @@ func TestLiveStatusRecordsEventsAndSessionRevokedEndsTheOneSession(t *testing.T)
 	}
 }
 
+func TestProtectedPagesNeedASignInAndADecision(t *testing.T) {
+	rp, err := wsfed.Create(map[string]any{
+		"realm": "https://rp.test/", "replyUrl": "https://rp.test/wsfed",
+		"privateKey": stubidp.RPKey, "certificate": stubidp.RPCert,
+		"idpMetadata": stubidp.IdPMetadata(nil),
+	}, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	app := New(rp, nil)
+	status, _, body := app.Handle("GET", "/", map[string]string{}, nil)
+	page := string(body)
+	if status != 200 || !strings.Contains(page, "wsfed-caep-go demo") || !strings.Contains(page, "Order 42") || !strings.Contains(page, "Attribute-protected") {
+		t.Fatal(status, page)
+	}
+	for _, path := range []string{"/orders/42", "/attribute-protected"} {
+		status, _, body = app.Handle("GET", path, map[string]string{}, nil)
+		if status != 401 || !strings.Contains(string(body), "Sign in") || strings.Contains(string(body), "The PEP permitted") {
+			t.Fatal(path, status, string(body))
+		}
+	}
+	_, fields, _ := app.Handle("GET", "/login", map[string]string{}, nil)
+	var location, pending string
+	for _, field := range fields {
+		if field.Name == "location" {
+			location = field.Value
+		}
+		if field.Name == "set-cookie" && strings.HasPrefix(field.Value, "wsfed_pending=") {
+			pending = strings.TrimPrefix(strings.Split(field.Value, ";")[0], "wsfed_pending=")
+		}
+	}
+	parsed, _ := url.Parse(location)
+	made, err := stubidp.SignedAssertion(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	result, err := stubidp.WResult(&stubidp.WResultOptions{Token: &made.XML})
+	if err != nil {
+		t.Fatal(err)
+	}
+	form := url.Values{"wa": {"wsignin1.0"}, "wresult": {result}, "wctx": {parsed.Query().Get("wctx")}}
+	status, fields, msg := app.Handle("POST", "/wsfed", map[string]string{"cookie": "wsfed_pending=" + pending}, []byte(form.Encode()))
+	if status != 303 {
+		t.Fatal(status, string(msg))
+	}
+	var sid string
+	for _, field := range fields {
+		if field.Name == "set-cookie" && strings.HasPrefix(field.Value, "sid=") {
+			sid = strings.TrimPrefix(strings.Split(field.Value, ";")[0], "sid=")
+		}
+	}
+	_, _, home := app.Handle("GET", "/", map[string]string{"cookie": "sid=" + sid}, nil)
+	if !strings.Contains(string(home), "alice-1234") {
+		t.Fatal(string(home))
+	}
+	status, _, body = app.Handle("GET", "/orders/42", map[string]string{"cookie": "sid=" + sid}, nil)
+	if status != 403 || !strings.Contains(string(body), "No decision") {
+		t.Fatal(status, string(body))
+	}
+	status, _, body = app.Handle("GET", "/attribute-protected", map[string]string{"cookie": "sid=" + sid}, nil)
+	if status != 403 || !strings.Contains(string(body), "No decision") {
+		t.Fatal(status, string(body))
+	}
+	_, _, raw := app.Handle("GET", "/pep-status", map[string]string{}, nil)
+	if !strings.Contains(string(raw), `"configured":false`) {
+		t.Fatal(string(raw))
+	}
+}
+
 func cookieValue(res *http.Response, name string) string {
 	for _, raw := range res.Header.Values("set-cookie") {
 		pair := strings.Split(raw, ";")[0]

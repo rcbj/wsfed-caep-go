@@ -8,11 +8,9 @@ import (
 	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
-	"crypto/x509"
 	_ "embed"
 	"encoding/base64"
 	"encoding/json"
-	"encoding/pem"
 	"fmt"
 	"io"
 	"net"
@@ -23,6 +21,7 @@ import (
 	"strings"
 	"sync"
 
+	pep "github.com/rcbj/iya-pep-go"
 	"github.com/rcbj/wsfed-caep-go/wsfed"
 )
 
@@ -166,15 +165,38 @@ func (a *App) liveStatus(sid string) (int, []header, []byte) {
 	a.mu.Unlock()
 	var subject any
 	if who != nil {
-		subject = who.NameID
+		if name := displayName(who); name != "" {
+			subject = name
+		}
 	}
-	body, _ := json.Marshal(map[string]any{
+	status := map[string]any{
 		"signedIn": who != nil,
 		"subject":  subject,
 		"receiver": state,
 		"events":   events,
-	})
+	}
+	if mapped := wsfed.StatusMap(a.RP.Pep()); mapped != nil {
+		status["pep"] = mapped
+	}
+	body, _ := json.Marshal(status)
 	return 200, []header{{"content-type", "application/json"}, {"cache-control", "no-store"}}, body
+}
+
+// Stop ends the receiver and the embedded PEP. Safe when either was never started.
+func (a *App) Stop() {
+	if a == nil {
+		return
+	}
+	a.mu.Lock()
+	receiver := a.Receiver
+	party := a.RP
+	a.mu.Unlock()
+	if receiver != nil {
+		receiver.Stop()
+	}
+	if party != nil {
+		party.Stop()
+	}
 }
 
 func (a *App) pending(value string, age int) string {
@@ -265,15 +287,30 @@ func (a *App) Handle(method, target string, headers map[string]string, body []by
 	if path == "/FederationMetadata/2007-06/FederationMetadata.xml" && method == "GET" {
 		return 200, []header{{"content-type", "application/samlmetadata+xml"}}, []byte(a.RP.Metadata())
 	}
+	if path == "/attribute-protected" {
+		return a.enforce(sid, "read", "attribute-protected", "attr1")
+	}
+	if strings.HasPrefix(path, "/orders/") {
+		orderID := strings.TrimPrefix(path, "/orders/")
+		if orderID != "" && !strings.Contains(orderID, "/") {
+			action := "write"
+			if method == "GET" {
+				action = "read"
+			}
+			return a.enforce(sid, action, "order", orderID)
+		}
+	}
+	if path == "/pep-status" && method == "GET" {
+		return a.pepStatus()
+	}
 	if path == "/" && method == "GET" {
 		who := a.session(sid)
 		page := `<p><a href="/login">Sign in with WS-Federation</a></p>`
 		if who != nil {
-			page = "<p>Signed in as <strong>" + esc(who.NameID) + "</strong> by " + esc(who.Issuer) + ".</p>" +
+			page = "<p>Signed in as <strong>" + esc(displayName(who)) + "</strong> by " + esc(who.Issuer) + ".</p>" +
 				`<form method="post" action="/logout"><button>Sign out</button></form>`
 		}
-		html := `<!DOCTYPE html><html><head><meta charset="utf-8"><title>WS-Federation</title><link rel="stylesheet" href="/styles.css"></head><body><main>` + page + `</main></body></html>`
-		return 200, []header{{"content-type", "text/html; charset=utf-8"}}, []byte(html)
+		return 200, []header{{"content-type", "text/html; charset=utf-8"}}, []byte(shell(page, who))
 	}
 	if path == "/styles.css" && method == "GET" {
 		body := stylesCSS
@@ -283,6 +320,133 @@ func (a *App) Handle(method, target string, headers map[string]string, body []by
 		return 200, []header{{"content-type", "text/css"}}, body
 	}
 	return 404, []header{{"content-type", "text/plain"}}, []byte("Not found")
+}
+
+func (a *App) enforce(sid, action, resourceType, resourceID string) (int, []header, []byte) {
+	who := a.session(sid)
+	if who == nil {
+		page := shell("<h1>Sign in</h1><p>Sign in to continue.</p>", nil)
+		return 401, []header{{"content-type", "text/html; charset=utf-8"}}, []byte(page)
+	}
+	access := pep.Access{}.Of(action, resourceType, resourceID)
+	var decision pep.Decision
+	if a.Receiver == nil {
+		decision = a.RP.Decide(who, access)
+	} else {
+		decision = a.RP.DecideSession(a.Receiver, sid, who, access)
+	}
+	var body string
+	if decision.IsPermit() {
+		if resourceType == "order" {
+			note := ""
+			if owed := decision.Obligations(); len(owed) > 0 {
+				note = "<p><small>" + strconv.Itoa(len(owed)) + " obligation(s) to discharge.</small></p>"
+			}
+			body = "<h1>Order " + esc(resourceID) + "</h1><p>The PEP permitted <code>" + esc(action) + "</code>.</p>" + note
+		} else {
+			body = "<h1>Allowed</h1><p class=\"notice\">The PEP permitted it: your <code>attr1</code> is <code>abc123</code>.</p>" +
+				"<p><small>The demo application's policy permits <code>read</code> on <code>attribute-protected</code> " +
+				"when your directory attribute <code>attr1</code> is <code>abc123</code>. The PEP asked iya-sts's PIP for it: " +
+				"it is not in your security token.</small></p>"
+		}
+	} else if decision.Kind() == pep.KindDeny {
+		reason := esc(decision.Why())
+		if resourceType == "order" {
+			body = "<h1>Not allowed</h1><p class=\"problem\">The PEP denied <code>" + esc(action) + "</code> on order " + esc(resourceID) + ": " + reason + "</p>"
+		} else {
+			body = "<h1>Not allowed</h1><p class=\"problem\">The PEP denied it: " + reason + "</p>"
+		}
+	} else {
+		body = "<h1>No decision</h1><p class=\"problem\">The PEP could not decide: " + esc(decision.Why()) + "</p>"
+	}
+	return decision.HTTPStatus(), []header{{"content-type", "text/html; charset=utf-8"}, {"cache-control", "no-store"}}, []byte(shell(body, who))
+}
+
+func (a *App) pepStatus() (int, []header, []byte) {
+	mapped := wsfed.StatusMap(a.RP.Pep())
+	var payload any = map[string]any{"configured": false}
+	if mapped != nil {
+		payload = mapped
+	}
+	raw, _ := json.Marshal(payload)
+	return 200, []header{{"content-type", "application/json"}, {"cache-control", "no-store"}}, raw
+}
+
+func shell(main string, who *wsfed.Login) string {
+	nav := `<nav class="site-nav" aria-label="Demo pages"><a href="/">Home</a><a href="/orders/42">Order 42</a><a href="/attribute-protected">Attribute-protected</a></nav>`
+	return `<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><title>WS-Federation</title><link rel="stylesheet" href="/styles.css"></head><body>` +
+		`<header class="topbar"><a href="/">wsfed-caep-go demo</a>` + nav + `</header><main>` + main + `</main></body></html>`
+}
+
+func attributeNamed(login *wsfed.Login, names ...string) string {
+	if login == nil || login.Attributes == nil {
+		return ""
+	}
+	keys := make([]string, 0, len(login.Attributes))
+	for key := range login.Attributes {
+		keys = append(keys, key)
+	}
+	sortStrings(keys)
+	for _, wanted := range names {
+		for _, key := range keys {
+			last := key
+			if slash := strings.LastIndex(last, "/"); slash >= 0 {
+				last = last[slash+1:]
+			}
+			if colon := strings.LastIndex(last, ":"); colon >= 0 {
+				last = last[colon+1:]
+			}
+			if hash := strings.LastIndex(last, "#"); hash >= 0 {
+				last = last[hash+1:]
+			}
+			label := ""
+			if login.AttributeFriendlyNames != nil {
+				label = login.AttributeFriendlyNames[key]
+			}
+			if !strings.EqualFold(last, wanted) && !strings.EqualFold(label, wanted) {
+				continue
+			}
+			for _, value := range login.Attributes[key] {
+				if value != "" {
+					return value
+				}
+			}
+		}
+	}
+	return ""
+}
+
+func displayName(login *wsfed.Login) string {
+	if name := attributeNamed(login, "username", "upn", "name", "preferred_username"); name != "" {
+		return name
+	}
+	if login == nil {
+		return ""
+	}
+	return login.NameID
+}
+
+func sortStrings(values []string) {
+	for i := 1; i < len(values); i++ {
+		for j := i; j > 0 && values[j] < values[j-1]; j-- {
+			values[j], values[j-1] = values[j-1], values[j]
+		}
+	}
+}
+
+func addSubjectsOf(ssf map[string]any) (*bool, error) {
+	if ssf == nil {
+		return nil, nil
+	}
+	raw, present := ssf["addSubjects"]
+	if !present || raw == nil {
+		return nil, nil
+	}
+	value, ok := raw.(bool)
+	if !ok {
+		return nil, fmt.Errorf("ssf.addSubjects must be true or false")
+	}
+	return &value, nil
 }
 
 func strPtr(value string) *string { return &value }
@@ -448,38 +612,40 @@ func Main(argv []string) int {
 		app := New(party, nil)
 		ssfBlock, _ := raw["ssf"].(map[string]any)
 		transmitterOf, _ := ssfBlock["transmitter"].(string)
+		certPEM, keyPEM, hasTLS := party.Config.SsfTLSClient()
+		addSubjects, addErr := addSubjectsOf(ssfBlock)
 		switch {
 		case raw["signals"] == false:
 			app.SetReceiverState("not configured (signals are off)")
 		case transmitterOf == "":
 			app.SetReceiverState("not configured (no ssf block in the configuration file)")
-		case party.Config.PrivateKey == nil:
-			app.SetReceiverState("not running: the relying party has no private key")
+		case addErr != nil:
+			app.SetReceiverState("not running: " + addErr.Error())
+		case !hasTLS:
+			app.SetReceiverState("not running: no TLS client identity")
 		}
-		if raw["signals"] != false {
+		if raw["signals"] != false && addErr == nil {
 			if ssf := ssfBlock; ssf != nil {
 				transmitter, _ := ssf["transmitter"].(string)
-				if transmitter != "" && party.Config.PrivateKey != nil {
+				if transmitter != "" && hasTLS {
 					interval := 5000
 					switch n := ssf["pollIntervalMs"].(type) {
 					case float64:
 						if n > 0 {
 							interval = int(n)
 						}
+					case json.Number:
+						if parsed, err := n.Int64(); err == nil && parsed > 0 {
+							interval = int(parsed)
+						}
 					}
-					tls := &wsfed.TLSConfig{CA: party.Config.IdPCA}
-					if party.Config.Certificate != nil {
-						tls.Cert = string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: party.Config.Certificate.Raw}))
-					}
-					if pkcs8, err := x509.MarshalPKCS8PrivateKey(party.Config.PrivateKey); err == nil {
-						tls.Key = string(pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: pkcs8}))
-					}
+					tls := &wsfed.TLSConfig{CA: party.Config.IdPCA, Cert: certPEM, Key: keyPEM}
 					receiver, err := wsfed.NewSignalsReceiver(transmitter, func(ids []string, _ *wsfed.SignalEvent) error {
 						for _, id := range ids {
 							app.Drop(id)
 						}
 						return nil
-					}, &wsfed.ReceiverOptions{TLS: tls, PollIntervalMs: interval})
+					}, &wsfed.ReceiverOptions{TLS: tls, PollIntervalMs: interval, AddSubjects: addSubjects, Pep: party.Pep()})
 					if err != nil {
 						app.SetReceiverState("not running: " + err.Error())
 						fmt.Printf("ssf: not started: %s\n", err.Error())

@@ -45,17 +45,31 @@ from configure_iya_sts import files_of, plan_for
 base, with_ssf, off, on, bad = sys.argv[2:]
 files = files_of(base)
 ssf = files_of(with_ssf)
-assert any(call["path"].endswith("/applications/add-certificate") for call in plan_for(ssf, "https://localhost:8081", ""))
-assert not any(call["path"].endswith("/applications/add-certificate") for call in plan_for(files, "https://localhost:8081", ""))
+assert any(call["path"].endswith("/applications/issue-tls-client-certificate") for call in plan_for(ssf, "https://localhost:8081", ""))
+assert not any(call["path"].endswith("/applications/add-certificate") for call in plan_for(ssf, "https://localhost:8081", ""))
+assert not any(call["path"].endswith("/applications/issue-tls-client-certificate") for call in plan_for(files, "https://localhost:8081", ""))
+assert not any("/policies/define-person-attribute" in call["path"] for call in plan_for(ssf, "https://localhost:8081", "user"))
+assert any("/policies/define-person-attribute" in call["path"] for call in plan_for(ssf, "https://localhost:8081", "user", True))
+issued = [call for call in plan_for(ssf, "https://localhost:8081", "") if call["path"].endswith("/applications/issue-tls-client-certificate")]
+assert issued[0]["body"]["label"] == "wsfed-caep-go demo SSF receiver"
+assert issued[0]["body"]["password"] == "<one-time, generated>"
+from configure_iya_sts import orders_policy, pep_plan
+alfa = orders_policy()
+assert "urn:example:acr" in alfa and "attr1" in alfa and "abc123" in alfa
+plan = "\n".join(pep_plan(ssf, "https://localhost:8081", "pep-wsfed-demo", "local"))
+assert "subject.acr" in plan and "urn:example:acr" in plan
+assert "wsfed-caep-nodejs" not in plan and "CN=localhost" not in plan
 off_files = files_of(off)
 assert off_files["signals"] is False
 assert off_files["ssf_transmitter"] == "https://localhost:8081"
 assert off_files["realm"] == "http://localhost:3000/"
 assert off_files["reply_url"] == "http://localhost:3000/wsfed"
+assert not any(call["path"].endswith("/applications/issue-tls-client-certificate") for call in plan_for(off_files, "https://localhost:8081", ""))
 assert not any(call["path"].endswith("/applications/add-certificate") for call in plan_for(off_files, "https://localhost:8081", ""))
 assert not any(call["path"].endswith("/roles/add-member") for call in plan_for(off_files, "https://localhost:8081", ""))
 assert "signals" not in files_of(on)
-assert any(call["path"].endswith("/applications/add-certificate") for call in plan_for(files_of(on), "https://localhost:8081", ""))
+assert any(call["path"].endswith("/applications/issue-tls-client-certificate") for call in plan_for(files_of(on), "https://localhost:8081", ""))
+assert not any(call["path"].endswith("/applications/add-certificate") for call in plan_for(files_of(on), "https://localhost:8081", ""))
 try:
     files_of(bad)
 except ValueError as err:

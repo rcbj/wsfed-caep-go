@@ -84,8 +84,8 @@ func TestGenerateKeysNamesTheCertificateAfterTheRealm(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := "CN=wsfed-caep-nodejs relying party http://localhost:3000/"
-	if cert.Subject.String() != want && cert.Subject.CommonName != "wsfed-caep-nodejs relying party http://localhost:3000/" {
+	want := "CN=wsfed-caep-go relying party http://localhost:3000/"
+	if cert.Subject.String() != want && cert.Subject.CommonName != "wsfed-caep-go relying party http://localhost:3000/" {
 		t.Fatal(cert.Subject.String())
 	}
 	if cert.Subject.String() != want {

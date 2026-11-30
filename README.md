@@ -33,7 +33,7 @@ docker run --rm --user "$(id -u):$(id -g)" \
   wsfed-caep metadata --config demo/wsfed.json
 ```
 
-The generated certificate's common name defaults to `wsfed-caep-nodejs relying party` plus the realm, cut at 64 characters.
+The generated certificate's common name defaults to `wsfed-caep-go relying party` plus the realm, cut at 64 characters. A `pep` section embeds the iya-sts PEP (`github.com/rcbj/iya-pep-go`). `pdpUrl` defaults to the identity provider's entityID and `application` to the realm. Only a Permit is HTTP 200; a Deny and every failure are 403. See `docs/remote-pep.md`.
 
 **Plain http.** Federation metadata from a URL and every Shared Signals transmitter call (configuration, JWKS, stream, poll) use https. A plain `http://` URL is refused before any connection unless its host is loopback (`127.0.0.0/8`, `::1`, `localhost`), because metadata carries the signing keys and Shared Signals carry SETs and the bearer token. Redirects are not followed. A URL with userinfo is never loopback, and a URL holding whitespace or a control character is refused. The `*WsFedError` keeps the fetch's code (`metadata`, `ssf`) and its message names the scheme and host only. There is no opt-out. The relying party's own realm and reply URL may stay http: they are never fetched.
 
