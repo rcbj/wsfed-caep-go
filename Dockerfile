@@ -11,6 +11,7 @@ WORKDIR /src
 # Only what the build and the suite read, so a new trust chain in
 # demo/generated does not retest anything.
 COPY go.mod go.sum ./
+RUN go mod download
 COPY wsfed wsfed
 COPY stubidp stubidp
 COPY cmd cmd

@@ -10,6 +10,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	pep "github.com/rcbj/iya-pep-go"
 )
 
 const pollMethod = "urn:ietf:rfc:8936"
@@ -64,6 +66,23 @@ type ReceiverOptions struct {
 	PollIntervalMs   int
 	MaxEvents        int
 	Log              Logger
+	// AddSubjects nil means on. false does not call Add Subject or Remove Subject.
+	AddSubjects *bool
+	// Pep is the relying party's embedded PEP. When it wants policy events,
+	// the receiver asks for pep-policies-changed and adds the application
+	// subject at Start. The application is never removed.
+	Pep *pep.Pep
+}
+
+// SubjectsHealth is what Add Subject and Remove Subject have done. A call is
+// never retried. LastError is the last refusal or failure, and holds no secret
+// beyond the transmitter's own answer.
+type SubjectsHealth struct {
+	Added     int
+	Removed   int
+	Refused   int
+	Failed    int
+	LastError string
 }
 
 type flight struct {
@@ -87,6 +106,11 @@ type SignalsReceiver struct {
 	pollIntervalMs   int
 	maxEvents        int
 	log              Logger
+	addSubjects      bool
+	embedded         *pep.Pep
+	pepStream        *pep.EventStream
+	subjectsMu       sync.Mutex
+	subjects         SubjectsHealth
 
 	mu       sync.Mutex
 	config   map[string]any
@@ -142,7 +166,29 @@ func NewSignalsReceiver(transmitter string, onEnd EndFunc, opts *ReceiverOptions
 	if opts.TLS != nil {
 		tlsIn = &tlsMaterial{CA: opts.TLS.CA, Cert: opts.TLS.Cert, Key: opts.TLS.Key}
 	}
-	return &SignalsReceiver{
+	addSubjects := true
+	if opts.AddSubjects != nil {
+		addSubjects = *opts.AddSubjects
+	}
+	var embedded *pep.Pep
+	if opts.Pep != nil {
+		if opts.TLS != nil && opts.TLS.Key != "" {
+			thumb, ok := pep.PEMThumbprint(opts.TLS.Key)
+			if !ok {
+				return nil, fail("config", "the receiver's TLS client key could not be thumbprinted, so it cannot be checked against pep.assertionKey")
+			}
+			if thumb == opts.Pep.KeyThumbprint() {
+				return nil, fail("config", "the receiver's TLS client key is pep.assertionKey; the PEP needs a key of its own")
+			}
+		}
+		if wantsEvents(opts.Pep) {
+			if !contains(events, pep.PoliciesChangedEvent) {
+				events = append(events, pep.PoliciesChangedEvent)
+			}
+			embedded = opts.Pep
+		}
+	}
+	receiver := &SignalsReceiver{
 		Transmitter:      strings.TrimRight(transmitter, "/"),
 		onEnd:            onEnd,
 		tls:              tlsIn,
@@ -155,9 +201,45 @@ func NewSignalsReceiver(transmitter string, onEnd EndFunc, opts *ReceiverOptions
 		pollIntervalMs:   poll,
 		maxEvents:        maxEvents,
 		log:              log,
+		addSubjects:      addSubjects,
+		embedded:         embedded,
 		errs:             map[string]map[string]string{},
 		handlers:         map[string][]HandlerFunc{},
-	}, nil
+	}
+	if embedded != nil {
+		kept := embedded
+		receiver.On(pep.PoliciesChangedEvent, func(event *SignalEvent) error {
+			kept.OnPolicyEvent(policyNode(event.Payload))
+			return nil
+		})
+	}
+	return receiver, nil
+}
+
+// EventsRequested is the event types this receiver asks its stream for.
+func (r *SignalsReceiver) EventsRequested() []string {
+	if r == nil {
+		return nil
+	}
+	return append([]string{}, r.eventsRequested...)
+}
+
+// IsTracked reports a session that is tracked and not past its expiry.
+func (r *SignalsReceiver) IsTracked(localID string) bool {
+	if r == nil {
+		return false
+	}
+	return r.index.Contains(localID)
+}
+
+// SubjectsHealth is what Add Subject and Remove Subject have done.
+func (r *SignalsReceiver) SubjectsHealth() SubjectsHealth {
+	if r == nil {
+		return SubjectsHealth{}
+	}
+	r.subjectsMu.Lock()
+	defer r.subjectsMu.Unlock()
+	return r.subjects
 }
 
 // Stream is the poll stream, after Start.
@@ -167,13 +249,121 @@ func (r *SignalsReceiver) Stream() map[string]any {
 	return r.stream
 }
 
-// Track remembers a local session.
+// Track remembers a local session and, when Add Subject is on and the
+// receiver is running, asks the transmitter to send events about that person.
+// A refusal is counted and never fails the sign-in.
 func (r *SignalsReceiver) Track(localID string, login *Login, expiresAt *time.Time) {
-	r.index.Add(TrackedFrom(localID, login, r.subjectAttribute, expiresAt))
+	session := TrackedFrom(localID, login, r.subjectAttribute, expiresAt)
+	r.index.Add(session)
+	r.subjectCall(true, session)
 }
 
-// Untrack forgets a local session.
-func (r *SignalsReceiver) Untrack(localID string) { r.index.Remove(localID) }
+// Untrack forgets a local session. When it was the person's last one, the
+// receiver asks the transmitter to stop sending events about them.
+func (r *SignalsReceiver) Untrack(localID string) { r.forget(localID) }
+
+func (r *SignalsReceiver) forget(localID string) {
+	session, ok := r.index.Take(localID)
+	if !ok {
+		return
+	}
+	var others []string
+	if session.Person != "" {
+		others = r.index.ByPerson(session.Person)
+	} else if session.Email != "" {
+		others = r.index.ByEmail(session.Email)
+	}
+	if len(others) == 0 {
+		r.subjectCall(false, session)
+	}
+}
+
+func subjectOfSession(session Session, issuer string) map[string]any {
+	if session.Person != "" && issuer != "" {
+		return map[string]any{"format": "iss_sub", "iss": issuer, "sub": session.Person}
+	}
+	if session.Email != "" {
+		return map[string]any{"format": "email", "email": session.Email}
+	}
+	return nil
+}
+
+func (r *SignalsReceiver) subjectCall(add bool, session Session) {
+	r.mu.Lock()
+	running := r.running
+	issuer := stringOf(r.config["issuer"])
+	r.mu.Unlock()
+	if !r.addSubjects || !running {
+		return
+	}
+	subject := subjectOfSession(session, issuer)
+	if subject == nil {
+		return
+	}
+	r.sendSubject(add, subject)
+}
+
+// sendSubject posts Add Subject or Remove Subject once. Skipped without an
+// endpoint or a stream id. Never retried, never an error to the caller.
+func (r *SignalsReceiver) sendSubject(add bool, subject map[string]any) {
+	r.mu.Lock()
+	name := "remove_subject_endpoint"
+	if add {
+		name = "add_subject_endpoint"
+	}
+	endpoint := stringOf(r.config[name])
+	streamID := stringOf(r.stream["stream_id"])
+	r.mu.Unlock()
+	if endpoint == "" || streamID == "" {
+		return
+	}
+	body := map[string]any{"stream_id": streamID, "subject": subject}
+	if add {
+		body["verified"] = true
+	}
+	what := "removing"
+	if add {
+		what = "adding"
+	}
+	format := stringOf(subject["format"])
+	status, parsed, err := r.call("POST", endpoint, body)
+	r.subjectsMu.Lock()
+	if err != nil {
+		line := fmt.Sprintf("ssf: %s a subject (%s) on stream %s failed: %s", what, format, streamID, err.Error())
+		r.subjects.Failed++
+		r.subjects.LastError = line
+		r.subjectsMu.Unlock()
+		r.log.Error(line)
+		return
+	}
+	if status >= 200 && status <= 299 {
+		if add {
+			r.subjects.Added++
+		} else {
+			r.subjects.Removed++
+		}
+		r.subjectsMu.Unlock()
+		return
+	}
+	raw, _ := json.Marshal(parsed)
+	text := string(raw)
+	if len(text) > 300 {
+		text = text[:300]
+	}
+	line := fmt.Sprintf("ssf: %s a subject (%s) on stream %s answered %d: %s", what, format, streamID, status, text)
+	if status >= 400 && status < 500 {
+		r.subjects.Refused++
+	} else {
+		r.subjects.Failed++
+	}
+	r.subjects.LastError = line
+	r.subjectsMu.Unlock()
+	if status == 403 {
+		r.log.Warn(line)
+		return
+	}
+	r.log.Error(line)
+}
 
 // On registers a handler for an event type. "*" sees every event.
 func (r *SignalsReceiver) On(eventType string, handler HandlerFunc) *SignalsReceiver {
@@ -298,7 +488,7 @@ func (r *SignalsReceiver) ensureStream() (map[string]any, error) {
 			}
 			delivery, _ := stream["delivery"].(map[string]any)
 			if stringOf(delivery["method"]) == pollMethod {
-				return stream, nil
+				return r.withRequestedEvents(stream, endpoint), nil
 			}
 		}
 	} else if status != 404 {
@@ -327,6 +517,95 @@ func (r *SignalsReceiver) ensureStream() (map[string]any, error) {
 		return nil, fail("ssf", "creating a stream at "+endpoint+" answered "+itoa(status)+": "+text)
 	}
 	return stream, nil
+}
+
+// withRequestedEvents merges event types this receiver asks for onto a stream
+// that was found rather than created. A transmitter that refuses leaves the
+// stream as it was; the receiver still starts.
+func (r *SignalsReceiver) withRequestedEvents(found map[string]any, endpoint string) map[string]any {
+	requested := eventNames(found["events_requested"])
+	if requested == nil {
+		requested = eventNames(found["events_delivered"])
+	}
+	if requested == nil {
+		return found
+	}
+	var missing []string
+	for _, event := range r.eventsRequested {
+		if !contains(requested, event) {
+			missing = append(missing, event)
+		}
+	}
+	if len(missing) == 0 {
+		return found
+	}
+	streamID := stringOf(found["stream_id"])
+	body := map[string]any{"stream_id": streamID, "events_requested": append(append([]string{}, requested...), missing...)}
+	status, parsed, err := r.call("PATCH", endpoint, body)
+	if err != nil {
+		r.log.Error(fmt.Sprintf("ssf: adding %s to stream %s failed: %s", strings.Join(missing, ", "), streamID, err.Error()))
+		return found
+	}
+	updated, _ := parsed.(map[string]any)
+	if status == 200 && updated != nil && streamID == stringOf(updated["stream_id"]) {
+		if _, ok := updated["delivery"]; !ok && found["delivery"] != nil {
+			updated["delivery"] = found["delivery"]
+		}
+		return updated
+	}
+	raw, _ := json.Marshal(parsed)
+	text := string(raw)
+	if len(text) > 300 {
+		text = text[:300]
+	}
+	r.log.Error(fmt.Sprintf("ssf: adding %s to stream %s answered %d: %s", strings.Join(missing, ", "), streamID, status, text))
+	return found
+}
+
+func eventNames(value any) []string {
+	list, ok := value.([]any)
+	if !ok {
+		return nil
+	}
+	out := []string{}
+	for _, item := range list {
+		if text, ok := item.(string); ok {
+			out = append(out, text)
+		}
+	}
+	return out
+}
+
+func policyNode(payload any) pep.Node {
+	if payload == nil {
+		return pep.ObjectNode(pep.NewObject())
+	}
+	raw, err := json.Marshal(payload)
+	if err != nil {
+		return pep.ObjectNode(pep.NewObject())
+	}
+	node, ok := pep.Load(string(raw))
+	if !ok {
+		return pep.ObjectNode(pep.NewObject())
+	}
+	return node
+}
+
+func streamCarries(stream map[string]any, name string) bool {
+	list, ok := stream[name].([]any)
+	if !ok {
+		return false
+	}
+	return containsAny(list, pep.PoliciesChangedEvent)
+}
+
+func containsAny(list []any, value string) bool {
+	for _, item := range list {
+		if item == value {
+			return true
+		}
+	}
+	return false
 }
 
 // Start discovers the transmitter and polls until Stop. A second Start while running does nothing.
@@ -362,18 +641,47 @@ func (r *SignalsReceiver) Start() error {
 		return nil
 	}
 	r.stream = stream
+	if r.embedded != nil {
+		state := pep.EventStreamExcluded
+		if streamStateRequested(stream) {
+			state = pep.EventStreamRequested
+		}
+		r.pepStream = &state
+		r.embedded.SetEventStream(r.pepStream)
+	}
 	r.running = true
 	r.stop = make(chan struct{})
 	r.done = make(chan struct{})
 	delivered, _ := stream["events_delivered"].([]any)
+	application := ""
+	if r.addSubjects && r.embedded != nil && r.embedded.Config() != nil {
+		application = r.embedded.Config().Application
+	}
 	r.log.Info(fmt.Sprintf("ssf: polling stream %s at %s, delivering %d event type(s)", stringOf(stream["stream_id"]), stringOf(delivery["endpoint_url"]), len(delivered)))
 	go r.loop()
 	r.mu.Unlock()
+	if application != "" {
+		r.sendSubject(true, map[string]any{"format": "opaque", "id": application})
+	}
 	return nil
+}
+
+func streamStateRequested(stream map[string]any) bool {
+	if _, ok := stream["events_delivered"].([]any); ok {
+		return streamCarries(stream, "events_delivered")
+	}
+	if _, ok := stream["events_requested"].([]any); ok {
+		return streamCarries(stream, "events_requested")
+	}
+	return true
 }
 
 // Stop waits until the background poll loop has finished, or 20 seconds.
 func (r *SignalsReceiver) Stop() {
+	if r.embedded != nil {
+		down := pep.EventStreamDown
+		r.embedded.SetEventStream(&down)
+	}
 	r.mu.Lock()
 	r.running = false
 	if r.stop != nil {
@@ -444,6 +752,14 @@ func (r *SignalsReceiver) PollOnce() (bool, error) {
 	r.inflight = current
 	r.pollMu.Unlock()
 	result, err := r.pollNow()
+	if r.embedded != nil {
+		if err != nil {
+			down := pep.EventStreamDown
+			r.embedded.SetEventStream(&down)
+		} else if r.pepStream != nil {
+			r.embedded.SetEventStream(r.pepStream)
+		}
+	}
 	current.result = result
 	current.err = err
 	r.pollMu.Lock()
@@ -623,7 +939,7 @@ func (r *SignalsReceiver) handle(jti, token string) error {
 			}
 			if event.Ended {
 				for _, localID := range sessions {
-					r.index.Remove(localID)
+					r.forget(localID)
 				}
 			}
 		}

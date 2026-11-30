@@ -4,7 +4,10 @@
 package wsfed
 
 import (
+	"crypto/ecdsa"
+	"crypto/elliptic"
 	"crypto/rsa"
+	"crypto/tls"
 	"crypto/x509"
 	"encoding/json"
 	"encoding/pem"
@@ -12,6 +15,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+
+	pep "github.com/rcbj/iya-pep-go"
 )
 
 // Resolved is the configuration the relying party runs with.
@@ -27,9 +32,40 @@ type Resolved struct {
 	SignalsSet              bool
 	Signals                 bool
 	PrivateKey              *rsa.PrivateKey
+	PrivateKeyPEM           string
 	Certificate             *x509.Certificate
 	IdPCA                   string
 	IdPEntityID             string
+	// Pep is the prepared pep section, or nil when the configuration has none.
+	// pdpUrl and application are filled when the relying party starts, from
+	// the identity provider's entityID and the realm.
+	Pep *pep.Object
+	// SsfClientCertificate and SsfClientKey are the receiver's own TLS
+	// identity when the configuration names both. Empty when it names neither.
+	SsfClientCertificate string
+	SsfClientKey         string
+}
+
+// SsfTLSClient is the PEM chain (leaf first) and private key the receiver
+// authenticates with. ssf.clientCertificate and ssf.clientKey when set, else
+// this relying party's own pair. ok is false when there is neither.
+func (r *Resolved) SsfTLSClient() (cert, key string, ok bool) {
+	if r == nil {
+		return "", "", false
+	}
+	if r.SsfClientCertificate != "" && r.SsfClientKey != "" {
+		return r.SsfClientCertificate, r.SsfClientKey, true
+	}
+	if r.Certificate == nil || r.PrivateKey == nil {
+		return "", "", false
+	}
+	certPEM := string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: r.Certificate.Raw}))
+	pkcs8, err := x509.MarshalPKCS8PrivateKey(r.PrivateKey)
+	if err != nil || certPEM == "" {
+		return "", "", false
+	}
+	keyPEM := string(pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: pkcs8}))
+	return certPEM, keyPEM, keyPEM != ""
 }
 
 func (r *Resolved) sameCore(o *Resolved) bool {
@@ -297,6 +333,7 @@ func ResolveConfig(config map[string]any, baseDir string) (*Resolved, error) {
 			return nil, fail("config", "the certificate is not for the private key")
 		}
 		out.PrivateKey = privateKey
+		out.PrivateKeyPEM = keyPEM
 		out.Certificate = certificate
 	} else if out.WantAssertionsEncrypted {
 		return nil, fail("config", "wantAssertionsEncrypted needs privateKey and certificate: the assertion is encrypted to them")
@@ -311,7 +348,96 @@ func ResolveConfig(config map[string]any, baseDir string) (*Resolved, error) {
 	if id, ok := config["idpEntityId"].(string); ok && id != "" {
 		out.IdPEntityID = id
 	}
+	if rawSSF, present := config["ssf"]; present && rawSSF != nil {
+		ssf, ok := rawSSF.(map[string]any)
+		if ok {
+			certText, certSet, err := ssfText(ssf, "clientCertificate")
+			if err != nil {
+				return nil, err
+			}
+			keyText, keySet, err := ssfText(ssf, "clientKey")
+			if err != nil {
+				return nil, err
+			}
+			if certSet != keySet {
+				return nil, fail("config", "ssf.clientCertificate and ssf.clientKey go together: give both or neither")
+			}
+			if certSet {
+				certPEM, err := material(certText, baseDir, "ssf.clientCertificate")
+				if err != nil {
+					return nil, err
+				}
+				keyPEM, err := material(keyText, baseDir, "ssf.clientKey")
+				if err != nil {
+					return nil, err
+				}
+				if problem := clientIdentityProblem(certPEM, keyPEM); problem != "" {
+					return nil, fail("config", "ssf.clientCertificate and ssf.clientKey are not a TLS client identity: "+problem)
+				}
+				out.SsfClientCertificate = certPEM
+				out.SsfClientKey = keyPEM
+			}
+		}
+	}
+	if rawPep, present := config["pep"]; present && rawPep != nil {
+		section, ok := rawPep.(map[string]any)
+		if !ok {
+			return nil, fail("config", "pep must be an object")
+		}
+		prepared, err := preparePepSection(section, baseDir, signals, out.IdPCA)
+		if err != nil {
+			return nil, err
+		}
+		out.Pep = prepared
+	}
 	return out, nil
+}
+
+func ssfText(ssf map[string]any, name string) (string, bool, error) {
+	value, present := ssf[name]
+	if !present || value == nil {
+		return "", false, nil
+	}
+	text, ok := value.(string)
+	if !ok || strings.TrimSpace(text) == "" {
+		return "", false, fail("config", "ssf."+name+" must be a PEM or a file path")
+	}
+	return strings.TrimSpace(text), true, nil
+}
+
+// clientIdentityProblem is why cert (a PEM chain, leaf first) and key cannot
+// be a TLS client identity. Empty when they can: RSA, or EC P-256, and the
+// key matches the leaf. The same check the first connection would make.
+func clientIdentityProblem(certPEM, keyPEM string) string {
+	if !strings.Contains(certPEM, "-----BEGIN CERTIFICATE-----") {
+		return "the certificate holds no CERTIFICATE block"
+	}
+	pair, err := tls.X509KeyPair([]byte(certPEM), []byte(keyPEM))
+	if err != nil {
+		text := strings.TrimSpace(err.Error())
+		if text == "" {
+			return "the client key cannot be read"
+		}
+		return text
+	}
+	if len(pair.Certificate) == 0 {
+		return "the certificate holds no CERTIFICATE block"
+	}
+	leaf, err := x509.ParseCertificate(pair.Certificate[0])
+	if err != nil {
+		return err.Error()
+	}
+	switch pub := leaf.PublicKey.(type) {
+	case *rsa.PublicKey:
+		return ""
+	case *ecdsa.PublicKey:
+		if pub.Curve != elliptic.P256() {
+			return "the client key is not RSA or EC P-256"
+		}
+		return ""
+	default:
+		return "the client key is not RSA or EC P-256"
+	}
 }
 
 func hasKey(config map[string]any, key string) bool {
