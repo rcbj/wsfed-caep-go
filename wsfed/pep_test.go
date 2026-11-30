@@ -208,6 +208,13 @@ func TestThePepKeyMustDifferFromTheRelyingPartyKey(t *testing.T) {
 	rejects(t, err, "config", "pep.assertionKey is the relying party's privateKey")
 }
 
+func TestAnInlinePemPepKeyIsRefusedAsConfiguration(t *testing.T) {
+	_, err := wsfed.Create(cfg(map[string]any{"pep": pepSection(stubidp.IdPKey, nil)}, nil), t.TempDir())
+	rejects(t, err, "config", "pep.assertionKey must be the path of the PEP's private key file, not inline PEM text")
+	_, err = wsfed.Create(cfg(map[string]any{"pep": pepSection("file:"+stubidp.IdPKey, nil)}, nil), t.TempDir())
+	rejects(t, err, "config", "pep.assertionKey must be the path of the PEP's private key file, not inline PEM text")
+}
+
 func TestAPepKeyThatCannotBeThumbprintedIsRefused(t *testing.T) {
 	key := writeText(t, "garbage.pem", "not a key\n")
 	_, err := wsfed.Create(cfg(map[string]any{"pep": pepSection(key, map[string]any{

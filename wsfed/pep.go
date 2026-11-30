@@ -188,17 +188,22 @@ func pepDetail(err error) string {
 	return text
 }
 
-// assertionKeyPath drops a file: prefix. A PEM and an absolute path stay.
-// A relative path is taken from the configuration's directory. The PEP reads
-// the file again when the key rotates.
-func assertionKeyPath(key, baseDir string) string {
+// assertionKeyPath drops a file: prefix. An absolute path stays, and a
+// relative path is taken from the configuration's directory. The PEP reads
+// the file again when the key rotates, so the key must be a file: inline PEM
+// text is refused here with a configuration error, rather than reaching the
+// package as a path that does not exist.
+func assertionKeyPath(key, baseDir string) (string, error) {
+	if strings.Contains(key, "-----BEGIN ") {
+		return "", fail("config", "pep.assertionKey must be the path of the PEP's private key file, not inline PEM text; the PEP reads the file again when the key rotates")
+	}
 	if strings.HasPrefix(key, "file:") {
 		key = key[5:]
 	}
-	if key == "" || strings.Contains(key, "-----BEGIN ") || filepath.IsAbs(key) {
-		return key
+	if key == "" || filepath.IsAbs(key) {
+		return key, nil
 	}
-	return filepath.Join(baseDir, key)
+	return filepath.Join(baseDir, key), nil
 }
 
 func preparePepSection(section map[string]any, baseDir string, signals bool, idpCA string) (*pep.Object, error) {
@@ -214,7 +219,11 @@ func preparePepSection(section map[string]any, baseDir string, signals bool, idp
 		if !node.IsText() {
 			return nil, fail("config", "pep.assertionKey must name the PEP's private key file")
 		}
-		parsed.Set("assertionKey", pep.StringNode(assertionKeyPath(node.Str, baseDir)))
+		path, err := assertionKeyPath(node.Str, baseDir)
+		if err != nil {
+			return nil, err
+		}
+		parsed.Set("assertionKey", pep.StringNode(path))
 	}
 	if !parsed.Has("signals") {
 		parsed.Set("signals", pep.BoolNode(signals))
