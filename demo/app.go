@@ -365,14 +365,33 @@ func (a *App) Handle(method, target string, headers map[string]string, body []by
 	if path == "/pep-status" && method == "GET" {
 		return a.pepStatus()
 	}
+	if path == "/signals/verify" && method == "POST" {
+		return a.verify(sid)
+	}
 	if path == "/" && method == "GET" {
 		who := a.session(sid)
-		page := `<p><a href="/login">Sign in with WS-Federation</a></p>`
-		if who != nil {
-			page = "<p>Signed in as <strong>" + esc(displayName(who)) + "</strong> by " + esc(who.Issuer) + ".</p>" +
-				`<form method="post" action="/logout"><button>Sign out</button></form>`
+		if who == nil {
+			page := `<p><a href="/login">Sign in with WS-Federation</a></p>`
+			return 200, []header{{"content-type", "text/html; charset=utf-8"}}, []byte(shell(page, who))
 		}
-		return 200, []header{{"content-type", "text/html; charset=utf-8"}}, []byte(shell(page, who))
+		tab := "identity"
+		notice := ""
+		if parsed != nil {
+			if asked := parsed.Query().Get("tab"); asked == "events" || asked == "pep" {
+				tab = asked
+			}
+			notice = parsed.Query().Get("verify")
+		}
+		identity := "<p>Signed in as <strong>" + esc(displayName(who)) + "</strong> by " + esc(who.Issuer) + ".</p>" +
+			`<form method="post" action="/logout"><button>Sign out</button></form>`
+		content := identity
+		if tab == "events" {
+			content = a.eventsPanel(notice)
+		} else if tab == "pep" {
+			content = a.policyPanel()
+		}
+		page := "<h1>Signed in as " + esc(displayName(who)) + "</h1>" + sectionTabs(tab) + `<div role="tabpanel" id="panel">` + content + `</div>`
+		return 200, []header{{"content-type", "text/html; charset=utf-8"}, {"cache-control", "no-store"}}, []byte(shell(page, who))
 	}
 	if path == "/styles.css" && method == "GET" {
 		body := stylesCSS
@@ -392,6 +411,105 @@ func (a *App) pepStatus() (int, []header, []byte) {
 	}
 	raw, _ := json.Marshal(payload)
 	return 200, []header{{"content-type", "application/json"}, {"cache-control", "no-store"}}, raw
+}
+
+func sectionTabs(active string) string {
+	return `<nav class="page-tabs" role="tablist" aria-label="Sections">` +
+		tabLink("identity", "Identity", active) +
+		tabLink("events", "CAEP &amp; RISC events", active) +
+		tabLink("pep", "Policy enforcement", active) +
+		`</nav>`
+}
+
+func tabLink(id, label, active string) string {
+	selected := "false"
+	current := ""
+	if id == active {
+		selected = "true"
+		current = ` aria-current="page"`
+	}
+	return `<a class="page-tab" role="tab" href="/?tab=` + id + `" aria-selected="` + selected + `"` + current + `>` + label + `</a>`
+}
+
+func (a *App) eventsPanel(verify string) string {
+	a.mu.Lock()
+	events := append([][2]string{}, a.events...)
+	state := a.receiverState
+	a.mu.Unlock()
+	notice := ""
+	switch verify {
+	case "sent":
+		notice = `<p class="notice">A verification event was requested; it appears below when the transmitter sends it.</p>`
+	case "refused":
+		notice = `<p class="problem">The transmitter refused the verification request.</p>`
+	}
+	items := ""
+	for i := len(events) - 1; i >= 0; i-- {
+		class := ""
+		if strings.Contains(strings.ToLower(events[i][0]), "verification") {
+			class = ` class="log-item"`
+		}
+		items += "<li" + class + "><p>" + esc(events[i][0]) + "</p></li>"
+	}
+	if items == "" {
+		items = `<li class="empty">No CAEP or RISC event yet.</li>`
+	}
+	return notice + "<p><small>Shared Signals: " + esc(state) + "</small></p>" +
+		`<form id="verify-form" method="post" action="/signals/verify"><button type="submit">Ask for a verification event</button></form>` +
+		`<ul class="log" id="log">` + items + `</ul>`
+}
+
+func (a *App) policyPanel() string {
+	status := a.RP.PepStatus()
+	if status == nil {
+		return "<h2>Policy enforcement</h2><p>No policy enforcement point is configured.</p>"
+	}
+	rows := ""
+	for _, key := range []string{"name", "mode", "holdsPolicy", "policyCount", "decisions", "allowed", "refused"} {
+		rows += "<tr><th>" + esc(key) + "</th><td>" + esc(fmt.Sprint(status[key])) + "</td></tr>"
+	}
+	return `<h2>Policy enforcement</h2><table class="facts">` + rows + `</table><p><small>These counts are the decisions this process has asked for.</small></p>`
+}
+
+func (a *App) verify(sid string) (int, []header, []byte) {
+	if a.session(sid) == nil {
+		return 303, []header{{"location", "/"}, {"cache-control", "no-store"}}, nil
+	}
+	a.mu.Lock()
+	before := verificationCount(a.events)
+	receiver := a.Receiver
+	a.mu.Unlock()
+	outcome := "refused"
+	if receiver != nil {
+		if err := receiver.Verify(fmt.Sprintf("demo-%d", time.Now().UnixNano())); err != nil {
+			fmt.Fprintf(os.Stderr, "ssf: verification request refused: %v\n", err)
+		} else {
+			outcome = "sent"
+		}
+	}
+	if outcome == "sent" {
+		deadline := time.Now().Add(20 * time.Second)
+		for time.Now().Before(deadline) {
+			a.mu.Lock()
+			got := verificationCount(a.events)
+			a.mu.Unlock()
+			if got > before {
+				break
+			}
+			time.Sleep(200 * time.Millisecond)
+		}
+	}
+	return 303, []header{{"location", "/?tab=events&verify=" + outcome}, {"cache-control", "no-store"}}, nil
+}
+
+func verificationCount(events [][2]string) int {
+	count := 0
+	for _, event := range events {
+		if strings.Contains(strings.ToLower(event[0]), "verification") {
+			count++
+		}
+	}
+	return count
 }
 
 func shell(main string, who *wsfed.Login) string {

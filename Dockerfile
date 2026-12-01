@@ -16,7 +16,7 @@ COPY wsfed wsfed
 COPY stubidp stubidp
 COPY cmd cmd
 COPY scripts scripts
-COPY demo/app.go demo/app_test.go demo/pep.go demo/pep_off.go demo/wsfed.json demo/
+COPY demo/app.go demo/app_test.go demo/tabs_test.go demo/flow_test.go demo/pep.go demo/pep_off.go demo/wsfed.json demo/
 COPY demo/public demo/public
 # The embedded PEP is optional, compiled only with the iyapep build tag, so
 # the suite runs twice: without the tag (a pep section is refused and nothing
