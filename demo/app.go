@@ -575,7 +575,7 @@ func moveOrigin(value, public string) string {
 		base, _ = url.Parse(public + "/")
 	}
 	next, err := url.Parse(value)
-	if err != nil || base == nil {
+	if err != nil || base == nil || next.Scheme == "" || next.Host == "" {
 		return value
 	}
 	host := base.Hostname()
