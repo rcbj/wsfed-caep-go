@@ -8,6 +8,8 @@ package demo
 // A demo built without the iyapep tag has no PEP: its protected pages are
 // 403, and a pep section in its configuration is refused at load.
 
+func (a *App) pepObject() any { return nil }
+
 func (a *App) enforce(sid, action, resourceType, resourceID string) (int, []header, []byte) {
 	who := a.session(sid)
 	if who == nil {

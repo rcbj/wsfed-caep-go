@@ -14,6 +14,13 @@ import (
 // The demo's protected pages, with the embedded PEP compiled in (the iyapep
 // build tag; the demo image builds with it). pep_off.go is the build without.
 
+func (a *App) pepObject() any {
+	if a == nil || a.RP == nil || a.RP.Pep() == nil {
+		return nil
+	}
+	return a.RP.Pep().Status()
+}
+
 func (a *App) enforce(sid, action, resourceType, resourceID string) (int, []header, []byte) {
 	who := a.session(sid)
 	if who == nil {
