@@ -297,7 +297,7 @@ The demo image is built with `-tags iyapep`. When `demo/wsfed.json` has a `pep` 
 
 A signed-in answer is the decision's `HTTPStatus()`, and the page says whether the PEP permitted, denied or could not decide. With a receiver running, both pages use `DecideSession`, so a session an event ended is a Deny. The navigation links the two pages. `GET /pep-status` is the PEP's status as JSON, or `{"configured": false}`, and `GET /live-status` carries it under `pep`; neither carries a key or a token. A demo built without the tag has no PEP: its two pages answer 403 with *No decision*.
 
-The Go demo has no *Policy enforcement* tab; `GET /pep-status` is what it shows of the PEP.
+The signed-in home page has three tabs: **Identity**, **CAEP & RISC events**, and **Policy enforcement**. On the events tab the button is **Ask for a verification event**. The policy tab is four collapsible panes: Decisions (how many, allowed, denied, unavailable, stopped by an obligation, and the mean and slowest time), Cached policy, The PEP, and Control plane. Denied counts refusals. With no PEP configured the tab says there is no policy enforcement point. `GET /pep-status` is that status as JSON.
 
 The install script sets the demo up with its PEP in one command, after registering the relying party:
 
