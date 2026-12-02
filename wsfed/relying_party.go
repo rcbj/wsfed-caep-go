@@ -9,6 +9,7 @@ import (
 	"net/url"
 	"os"
 	"strings"
+	"sync/atomic"
 	"time"
 )
 
@@ -44,11 +45,17 @@ type LoginOptions struct {
 	Params               map[string]string
 }
 
-// RelyingParty is a WS-Federation 1.2 passive requestor.
+// RelyingParty is a WS-Federation 1.2 passive requestor. One value serves
+// every request goroutine; see the README's goroutine-safety section.
 type RelyingParty struct {
+	// Config is the resolved configuration. It is read on every request,
+	// so treat it as read-only once Create or FromFile has returned.
 	Config *Resolved
-	Idp    *IdPMetadata
+	// idp is published atomically, so RefreshMetadata may run while
+	// requests are served: each request reads one consistent document.
+	idp    atomic.Pointer[IdPMetadata]
 	replay *MemoryReplayCache
+	pep    EmbeddedPEP
 }
 
 // Create resolves config and reads the identity provider's metadata.
@@ -59,6 +66,9 @@ func Create(config map[string]any, baseDir string) (*RelyingParty, error) {
 	}
 	party := &RelyingParty{Config: resolved, replay: NewMemoryReplayCache(0)}
 	if _, err := party.RefreshMetadata(); err != nil {
+		return nil, err
+	}
+	if err := party.startPep(); err != nil {
 		return nil, err
 	}
 	return party, nil
@@ -72,6 +82,9 @@ func FromFile(path string, overrides map[string]any) (*RelyingParty, error) {
 	}
 	party := &RelyingParty{Config: resolved, replay: NewMemoryReplayCache(0)}
 	if _, err := party.RefreshMetadata(); err != nil {
+		return nil, err
+	}
+	if err := party.startPep(); err != nil {
 		return nil, err
 	}
 	return party, nil
@@ -108,15 +121,23 @@ func (rp *RelyingParty) RefreshMetadata() (*IdPMetadata, error) {
 	if err != nil {
 		return nil, err
 	}
-	rp.Idp = meta
+	rp.idp.Store(meta)
 	return meta, nil
 }
 
-func (rp *RelyingParty) idp() (*IdPMetadata, error) {
-	if rp.Idp == nil {
+// Idp is the identity provider's metadata as last loaded. RefreshMetadata
+// replaces it whole; the document itself is never changed, so do not
+// change it either.
+func (rp *RelyingParty) Idp() *IdPMetadata {
+	return rp.idp.Load()
+}
+
+func (rp *RelyingParty) loadedIdp() (*IdPMetadata, error) {
+	meta := rp.idp.Load()
+	if meta == nil {
 		return nil, fail("metadata", "the identity provider's metadata has not been loaded")
 	}
-	return rp.Idp, nil
+	return meta, nil
 }
 
 // Metadata is this relying party's federation metadata.
@@ -145,7 +166,7 @@ func (rp *RelyingParty) Login(opts *LoginOptions) (*LoginRequest, error) {
 	if opts == nil {
 		opts = &LoginOptions{}
 	}
-	idp, err := rp.idp()
+	idp, err := rp.loadedIdp()
 	if err != nil {
 		return nil, err
 	}
@@ -228,7 +249,7 @@ func encodeOrder(values url.Values, order []string) string {
 // HandleReply accepts a SAML 2.0 assertion posted to the reply URL.
 // requestIDs are the sign-ins this browser still has outstanding. None means unsolicited.
 func (rp *RelyingParty) HandleReply(request ReplyRequest, requestIDs []string) (*Login, error) {
-	idp, err := rp.idp()
+	idp, err := rp.loadedIdp()
 	if err != nil {
 		return nil, err
 	}
@@ -313,7 +334,7 @@ func (rp *RelyingParty) IsSignOutCleanup(request ReplyRequest) bool {
 
 // Logout is a wsignout1.0 redirect. An empty reply omits wreply.
 func (rp *RelyingParty) Logout(reply string) (string, error) {
-	idp, err := rp.idp()
+	idp, err := rp.loadedIdp()
 	if err != nil {
 		return "", err
 	}

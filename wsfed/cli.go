@@ -104,7 +104,7 @@ func keyPaths(args map[string]string) (string, string, string, error) {
 		}
 		if commonName == "" {
 			if realm, ok := raw["realm"].(string); ok && realm != "" {
-				commonName = clipRunes("wsfed-caep-nodejs relying party "+realm, 64)
+				commonName = clipRunes("wsfed-caep-go relying party "+realm, 64)
 			}
 		}
 	}
@@ -114,7 +114,7 @@ func keyPaths(args map[string]string) (string, string, string, error) {
 	key, _ = filepath.Abs(key)
 	cert, _ = filepath.Abs(cert)
 	if commonName == "" {
-		commonName = "wsfed-caep-nodejs relying party"
+		commonName = "wsfed-caep-go relying party"
 	}
 	return key, cert, commonName, nil
 }

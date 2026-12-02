@@ -173,22 +173,22 @@ func TestSignalsMustBeTrueOrFalse(t *testing.T) {
 
 func TestReadsTheSecurityTokenServiceRole(t *testing.T) {
 	rp := mustRP(t, cfg(nil, nil))
-	if rp.Idp.EntityID != stubidp.IdPEntity || rp.Idp.PassiveRequestorEndpoint != stubidp.Passive {
-		t.Fatalf("%+v", rp.Idp)
+	if rp.Idp().EntityID != stubidp.IdPEntity || rp.Idp().PassiveRequestorEndpoint != stubidp.Passive {
+		t.Fatalf("%+v", rp.Idp())
 	}
-	if !hasToken(rp.Idp.TokenTypesOffered, wsfed.SAML2Token) {
-		t.Fatal(rp.Idp.TokenTypesOffered)
+	if !hasToken(rp.Idp().TokenTypesOffered, wsfed.SAML2Token) {
+		t.Fatal(rp.Idp().TokenTypesOffered)
 	}
-	if len(rp.Idp.SigningCertificates) != 1 {
-		t.Fatal(len(rp.Idp.SigningCertificates))
+	if len(rp.Idp().SigningCertificates) != 1 {
+		t.Fatal(len(rp.Idp().SigningCertificates))
 	}
 }
 
 func TestXsiTypeAndIdpRoleFallback(t *testing.T) {
-	if mustRP(t, cfg(nil, &stubidp.MetaOptions{FedPrefix: "wsfed"})).Idp.PassiveRequestorEndpoint != stubidp.Passive {
+	if mustRP(t, cfg(nil, &stubidp.MetaOptions{FedPrefix: "wsfed"})).Idp().PassiveRequestorEndpoint != stubidp.Passive {
 		t.Fatal("prefix")
 	}
-	if len(mustRP(t, cfg(nil, &stubidp.MetaOptions{KeyIn: "idpsso"})).Idp.SigningCertificates) != 1 {
+	if len(mustRP(t, cfg(nil, &stubidp.MetaOptions{KeyIn: "idpsso"})).Idp().SigningCertificates) != 1 {
 		t.Fatal("fallback key")
 	}
 }

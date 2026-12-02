@@ -14,6 +14,10 @@ The CAEP session-revoked subject names the sign-on session, so the index finds
 nobody. The demo ends its one session from the event handler (App.Remember in
 demo/app.go), as the Java demo does in Demo.java.
 
+`--pep` or `LIVE_PEP=1` also passes `--pep local` to the install script and, after the
+sign-in, requires GET /orders/42 and GET /attribute-protected to be permitted and a
+write of the order to be denied. The ordinary run does not do that.
+
 The unit suite stays `docker build --target test`. This file is the live half.
 It uses the host's Python and Docker. The demo runs in a container. Key
 generation runs `wsfed-caep generate-keys` inside that image. Configuring the
@@ -603,7 +607,7 @@ def generate_keys(image, work, config):
     )
 
 
-def configure_demo(config, sts_origin, demo_origin, username, password, secret):
+def configure_demo(config, sts_origin, demo_origin, username, password, secret, extra=None):
     """Register the relying party with the host's python3. It imports nothing outside the standard library."""
     env = os.environ.copy()
     env["ADMIN_API_CLIENT_SECRET"] = secret
@@ -618,6 +622,7 @@ def configure_demo(config, sts_origin, demo_origin, username, password, secret):
             "--idp", sts_origin,
             "--public-url", demo_origin,
             "--test-user", username,
+            *(extra or []),
         ],
         cwd=str(ROOT),
         env=env,
@@ -629,9 +634,38 @@ def configure_demo(config, sts_origin, demo_origin, username, password, secret):
         print(completed.stderr, file=sys.stderr, flush=True)
 
 
+def pep_enabled() -> bool:
+    if "--pep" in sys.argv:
+        return True
+    return os.environ.get("LIVE_PEP", "").strip().lower() in {"1", "true", "local", "yes"}
+
+
+def pep_pages(driver):
+    """The signed-in PEP pages. Nothing here is derived from the test user's password."""
+    origin = driver.demo_origin
+
+    def page(method, path):
+        status, _headers, payload = driver.client.request(
+            method, origin + path, body=b"" if method != "GET" else None, headers={"accept": "text/html"},
+        )
+        return status, (payload or b"").decode("utf-8", "replace")
+
+    status, text = page("GET", "/orders/42")
+    if status != 200 or "The PEP permitted" not in text:
+        raise RuntimeError(f"GET /orders/42 answered {status}")
+    status, text = page("POST", "/orders/42")
+    if status != 403 or "Not allowed" not in text:
+        raise RuntimeError(f"POST /orders/42 answered {status}")
+    status, text = page("GET", "/attribute-protected")
+    if status != 200 or "abc123" not in text:
+        raise RuntimeError(f"GET /attribute-protected answered {status}")
+    print("pep: GET /orders/42 permitted, POST /orders/42 denied, GET /attribute-protected permitted", flush=True)
+
+
 def main():
     sts_port = int(os.environ.get("LIVE_STS_PORT") or 18561)
     demo_port = int(os.environ.get("LIVE_DEMO_PORT") or 18661)
+    with_pep = pep_enabled()
     sts_given = bool(os.environ.get("IYA_STS_URL", "").strip())
     bound = [demo_port] if sts_given else [sts_port, demo_port]
     if any(port in FORBIDDEN_PORTS for port in bound) or len(set(bound)) != len(bound):
@@ -657,7 +691,10 @@ def main():
         # which changes only the demo/ layer.
         docker("build", "-t", image, str(context))
         generate_keys(image, demo_dir, config)
-        configure_demo(config, sts_origin, demo_origin, username, password, secret)
+        configure_demo(
+            config, sts_origin, demo_origin, username, password, secret,
+            ["--pep", "local"] if with_pep else None,
+        )
         ca_file = demo_dir / "generated" / "idp-ca.pem"
         if not ca_file.exists():
             raise RuntimeError(f"the install script did not write {ca_file}")
@@ -671,6 +708,10 @@ def main():
         mounts = []
         for name in ("rp.key", "rp.crt", "idp-metadata.xml"):
             mounts += ["-v", f"{demo_dir / 'generated' / name}:/app/demo/generated/{name}:ro"]
+        for name in ("pep-key.pem", "ssf-client.key", "ssf-client.crt"):
+            path = demo_dir / "generated" / name
+            if path.exists():
+                mounts += ["-v", f"{path}:/app/demo/generated/{name}:ro"]
         docker(
             "run", "-d", "--name", demo_name, "--network", "host",
             "--user", f"{os.getuid()}:{os.getgid()}",
@@ -704,6 +745,8 @@ def main():
         client = Client(ca_file)
         driver = Driver(client, sts_origin, demo_origin, username, password)
         driver.sign_in()
+        if with_pep:
+            pep_pages(driver)
         signed_in = wait_for(
             driver,
             lambda row: row.get("signedIn") is True and "polling" in str(row.get("receiver") or ""),
@@ -728,7 +771,10 @@ def main():
             ),
             "session-revoked to end the local session",
         )
-        print(json.dumps({"ok": True, "subject": signed_in.get("subject"), "idpCaInImage": chain_count, "events": finished.get("events")}, indent=2))
+        result = {"ok": True, "subject": signed_in.get("subject"), "idpCaInImage": chain_count, "events": finished.get("events")}
+        if with_pep:
+            result["pep"] = "local"
+        print(json.dumps(result, indent=2))
     finally:
         docker_rm(demo_name)
         if sts_name:

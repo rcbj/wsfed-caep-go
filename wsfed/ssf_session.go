@@ -70,6 +70,30 @@ func (s *MemorySessionIndex) Remove(localID string) {
 	s.mu.Unlock()
 }
 
+// Take removes localID and returns the session. The second result is false
+// when it was not tracked.
+func (s *MemorySessionIndex) Take(localID string) (Session, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	session, ok := s.sessions[localID]
+	if !ok {
+		return Session{}, false
+	}
+	delete(s.sessions, localID)
+	return session, true
+}
+
+// Contains reports a session that is tracked and not past its expiry.
+func (s *MemorySessionIndex) Contains(localID string) bool {
+	found := s.find(func(session Session) bool { return session.LocalID == localID })
+	for _, id := range found {
+		if id == localID {
+			return true
+		}
+	}
+	return false
+}
+
 func (s *MemorySessionIndex) find(match func(Session) bool) []string {
 	s.mu.Lock()
 	defer s.mu.Unlock()

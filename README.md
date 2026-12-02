@@ -33,9 +33,45 @@ docker run --rm --user "$(id -u):$(id -g)" \
   wsfed-caep metadata --config demo/wsfed.json
 ```
 
-The generated certificate's common name defaults to `wsfed-caep-nodejs relying party` plus the realm, cut at 64 characters.
+The generated certificate's common name defaults to `wsfed-caep-go relying party` plus the realm, cut at 64 characters.
 
 **Plain http.** Federation metadata from a URL and every Shared Signals transmitter call (configuration, JWKS, stream, poll) use https. A plain `http://` URL is refused before any connection unless its host is loopback (`127.0.0.0/8`, `::1`, `localhost`), because metadata carries the signing keys and Shared Signals carry SETs and the bearer token. Redirects are not followed. A URL with userinfo is never loopback, and a URL holding whitespace or a control character is refused. The `*WsFedError` keeps the fetch's code (`metadata`, `ssf`) and its message names the scheme and host only. There is no opt-out. The relying party's own realm and reply URL may stay http: they are never fetched.
+
+## Embedded PEP (build tag `iyapep`)
+
+Ask iya-sts's authorization policy whether a signed-in person may act on a resource, through the embedded Remote PEP (the shared [`iya-pep-go`](https://github.com/rcbj/iya-pep-go) module; iya-sts [#1206](https://github.com/rcbj/iya-sts/issues/1206)). **[docs/remote-pep.md](docs/remote-pep.md) is the full guide**: setting up iya-sts, choosing `central` or `local`, every configuration member, obligations, policy-change events, operating it and troubleshooting.
+
+The PEP is optional, as the Rust library's `pep` feature is. It is compiled only with the `iyapep` build tag, and without it nothing links `github.com/rcbj/iya-pep-go`. A `pep` section in a build without the tag is refused when the relying party is created: `pep is configured, and this build has no embedded PEP: build with -tags iyapep (github.com/rcbj/iya-pep-go)`. `go.mod` pins the module to one commit. Both modes, `central` (AuthZEN at iya-sts) and `local` (decided in process), are compiled in with the tag.
+
+```bash
+go build -tags iyapep ./...
+```
+
+```json
+"pep": { "name": "pep-orders", "mode": "local", "assertionKey": "pep-key.pem" }
+```
+
+```go
+decision := party.DecideSession(receiver, sessionID, login, pep.Access{}.Of("read", "order", "42"))
+status := decision.HTTPStatus() // 200 for a Permit, 403 for anything else
+switch decision.Kind() {
+case pep.KindPermit:
+	// discharge decision.Obligations(), then serve
+default:
+	// pep.KindDeny or pep.KindUnavailable: 403, fail closed, never a Permit
+}
+```
+
+`pdpUrl` defaults to the identity provider's entityID and `application` to the realm. Give the signals receiver `ReceiverOptions{Pep: party.EmbeddedPEP()}` so a `local` PEP hears of policy changes. The PEP's key must be its own: one that is `privateKey` or the receiver's TLS client key is refused.
+
+## Goroutine safety
+
+- **Share one `*wsfed.RelyingParty` across every request goroutine.** `Login`, `HandleReply`, `Metadata`, the sign-out helpers and `Decide` may run at once. A reply's assertion is accepted once, whichever goroutine delivers it first (the `MemoryReplayCache` records each assertion id under a lock).
+- **`RefreshMetadata` may run while requests are served.** The identity provider's metadata is published atomically: each request reads one whole document, old or new. `rp.Idp()` returns the document in use; it is never changed in place, so do not change it either.
+- **`rp.Config` is read-only after `Create` or `FromFile`.** Every request reads it; build a new `RelyingParty` to change the configuration.
+- **Share one `*wsfed.SignalsReceiver`.** `Track`, `Untrack`, `PollOnce`, `Stream`, `Verify` and `Stop` may run at once with the background poll. Track and Untrack of one person are serialised under that person's lock, so the transmitter's last word about them is Add Subject exactly while a session of theirs is tracked. `Stream()` returns a copy.
+- **Configure before `Start`.** Pass `ReceiverOptions` to `NewSignalsReceiver` and register handlers with `On` before `Start`. `onEnd` and the handlers run on the poll goroutine; take your own lock for state they share with request handlers, as the demo does.
+- **`MemorySessionIndex` and `MemoryReplayCache` are safe for concurrent use.**
 
 ## Tests
 
@@ -45,7 +81,9 @@ docker build --target test .
 
 The suite runs in a container.
 
-`go test` covers the stub IdP (a signed SAML assertion the library accepts), replay, metadata, the self-signed certificate, the SSF poll receiver, the setup script's signals behavior, the demo handler, and the `idpCa` trust chain (`wsfed/trust_chain_test.go`: the install script writes the whole four-certificate chain to the file `idpCa` names, and the library trusts that file, verifies the host name, and refuses a forged leaf in front of the real CA certificates). No live iya-sts.
+`go test ./...` and `go test -tags iyapep ./...` (the test stage runs both; the embedded PEP's tests run with the tag and never skip) cover the stub IdP (a signed SAML assertion the library accepts), replay, metadata, the self-signed certificate, the SSF poll receiver, the setup script's signals behavior, the demo handler, and the `idpCa` trust chain (`wsfed/trust_chain_test.go`: the install script writes the whole four-certificate chain to the file `idpCa` names, and the library trusts that file, verifies the host name, and refuses a forged leaf in front of the real CA certificates). No live iya-sts.
+
+`wsfed/concurrency_test.go` and `demo/concurrency_test.go` (`TestConcurrency…`) start goroutines together and repeat: sixteen users signing in at once, a reply consumed once, `RefreshMetadata` while requests are served, the replay cache and the session index under concurrent use, track and untrack of one person against a transmitter, a session-revoked for one user ending only theirs, poll against stop, eight demo users signing in and reading `/live-status` at once, the demo's App built once by concurrent first requests, and demo session expiry. The test stage runs the whole suite under `go test -race`, with and without `-tags iyapep`.
 
 ## Live sign-in
 
@@ -58,7 +96,7 @@ IYA_STS_IMAGE=iya-sts-live:main LIVE_STS_PORT=18561 LIVE_DEMO_PORT=18661 python3
 
 The defaults are 18561 for iya-sts and 18661 for the demo. Do not bind host ports 3000, 8081, or 18481 to 18495. The containers are `iya-sts-live-wsfed-caep-go` and `wsfed-caep-go-live-demo`, and the script removes both.
 
-iya-sts main sets the WS-Federation assertion SessionIndex to the assertion id. The CAEP session-revoked subject names the sign-on session, so the index finds nobody. The demo ends its one session from the event handler (`App.Remember` in `demo/app.go`), as the Java demo does in `Demo.java`.
+iya-sts main sets the WS-Federation assertion SessionIndex to the assertion id. The CAEP session-revoked subject names the sign-on session, so the index finds nobody. The demo then ends, from the event handler (`App.Remember` in `demo/app.go`), the sessions whose person or email is the event's subject, and nobody else's; every signed-in user still sees every event on `/live-status`.
 
 [`.github/workflows/nightly.yml`](.github/workflows/nightly.yml) runs `docker build --target test .` and then the live script at 07:22 UTC (`22 7 * * *`), and on `workflow_dispatch`. Push and pull-request CI stays in `tests.yml`.
 
@@ -68,7 +106,9 @@ iya-sts main sets the WS-Federation assertion SessionIndex to the assertion id. 
 
 ## Demo
 
-`PORT` defaults to 3000. Loopback realm and reply URLs follow the running port. Other hosts stay as written. `PUBLIC_URL` or `--public-url` replaces the origin and keeps the path. `GET /healthz` returns `200` and `ok` before the identity provider is dialed. The page links to `/login`, which redirects with `wa=wsignin1.0`, `wtrealm`, `wreply`, and `wctx`. The reply URL handles the POST and sign-out cleanup. `POST /logout` signs out. Demo JSON uses `file:` placeholders and omits `signals`. Do not commit `demo/generated`.
+The signed-in home page has three tabs: **Identity**, **CAEP & RISC events** (**Ask for a verification event**), and **Policy enforcement** (four panes: Decisions, Cached policy, The PEP, and Control plane). [docs/remote-pep.md](docs/remote-pep.md) describes them.
+
+`PORT` defaults to 3000. Loopback realm and reply URLs follow the running port. Other hosts stay as written. `PUBLIC_URL` or `--public-url` replaces the origin and keeps the path. `GET /healthz` returns `200` and `ok` before the identity provider is dialed. The page links to `/login`, which redirects with `wa=wsignin1.0`, `wtrealm`, `wreply`, and `wctx`. The reply URL handles the POST and sign-out cleanup. `POST /logout` signs out. A demo session lasts eight hours, or until the assertion's `SessionNotOnOrAfter` when that is sooner; each sign-in sweeps the expired ones. Demo JSON uses `file:` placeholders and omits `signals`. Do not commit `demo/generated`.
 
 ## iya-sts trust chain (`idpCa`)
 
