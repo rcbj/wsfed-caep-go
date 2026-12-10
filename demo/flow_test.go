@@ -45,7 +45,7 @@ import (
 // refuses a sign-in the receiver is not tracking, so each cookie session is
 // tracked before a protected call.
 func TestDemoFlowMatchesThePolicy(t *testing.T) {
-	pdp := startOrdersPDP(t, "pep-wsfed-go", "wsfed-demo-user")
+	pdp := startOrdersPDP(t, "pep-wsfed-go", "wsfed-caep-go-demo-user")
 	rp, err := wsfed.Create(map[string]any{
 		"realm":       stubidp.Realm,
 		"replyUrl":    stubidp.Reply,
@@ -92,7 +92,7 @@ func TestDemoFlowMatchesThePolicy(t *testing.T) {
 	t.Cleanup(receiver.Stop)
 	app.Receiver = receiver
 
-	for _, user := range []string{"wsfed-demo-user", "wsfed-demo-denied"} {
+	for _, user := range []string{"wsfed-caep-go-demo-user", "wsfed-demo-denied"} {
 		acr := "mfa"
 		login := &wsfed.Login{
 			NameID:               "urn:uuid:" + user,
@@ -115,42 +115,42 @@ func TestDemoFlowMatchesThePolicy(t *testing.T) {
 		}
 	}
 
-	homeStatus, home, _ := demoCall(app, http.MethodGet, "/", "wsfed-demo-user")
+	homeStatus, home, _ := demoCall(app, http.MethodGet, "/", "wsfed-caep-go-demo-user")
 	requireText(t, homeStatus, http.StatusOK, home, []string{
-		"<h1>Signed in as wsfed-demo-user</h1>",
-		"Signed in as <strong>wsfed-demo-user</strong> by https://localhost:8081.",
+		"<h1>Signed in as wsfed-caep-go-demo-user</h1>",
+		"Signed in as <strong>wsfed-caep-go-demo-user</strong> by https://localhost:8081.",
 		`role="tablist"`,
 		`role="tab"`,
 		">Identity<",
 		">CAEP &amp; RISC events<",
 		">Policy enforcement<",
 	})
-	eventsStatus, events, _ := demoCall(app, http.MethodGet, "/?tab=events", "wsfed-demo-user")
+	eventsStatus, events, _ := demoCall(app, http.MethodGet, "/?tab=events", "wsfed-caep-go-demo-user")
 	requireText(t, eventsStatus, http.StatusOK, events, []string{"Ask for a verification event", "No CAEP or RISC event yet."})
 	if strings.Contains(events, `class="log-item"`) {
 		t.Fatalf("an event row before the request: %s", events)
 	}
-	_, pepPage, _ := demoCall(app, http.MethodGet, "/?tab=pep", "wsfed-demo-user")
+	_, pepPage, _ := demoCall(app, http.MethodGet, "/?tab=pep", "wsfed-caep-go-demo-user")
 	requireCounts(t, pepPage, "pep-wsfed-go", 0, 0, 0)
 
-	asked, _, fields := demoCall(app, http.MethodPost, "/signals/verify", "wsfed-demo-user")
+	asked, _, fields := demoCall(app, http.MethodPost, "/signals/verify", "wsfed-caep-go-demo-user")
 	if asked != http.StatusSeeOther || !strings.Contains(fields.Get("Location"), "verify=sent") {
 		t.Fatalf("verify: %d %s", asked, fields.Get("Location"))
 	}
-	reportedStatus, reported, _ := demoCall(app, http.MethodGet, "/?tab=events", "wsfed-demo-user")
+	reportedStatus, reported, _ := demoCall(app, http.MethodGet, "/?tab=events", "wsfed-caep-go-demo-user")
 	if reportedStatus != http.StatusOK || strings.Count(reported, `class="log-item"`) != 1 || !strings.Contains(reported, wsfed.Event["verification"]) {
 		t.Fatalf("the verification event was not reported as a log row: %d %s", reportedStatus, reported)
 	}
 
-	attrStatus, attribute, _ := demoCall(app, http.MethodGet, "/attribute-protected", "wsfed-demo-user")
+	attrStatus, attribute, _ := demoCall(app, http.MethodGet, "/attribute-protected", "wsfed-caep-go-demo-user")
 	requireText(t, attrStatus, http.StatusOK, attribute, []string{"<h1>Allowed</h1>", "your <code>attr1</code> is <code>abc123</code>"})
-	orderStatus, order, _ := demoCall(app, http.MethodGet, "/orders/42", "wsfed-demo-user")
+	orderStatus, order, _ := demoCall(app, http.MethodGet, "/orders/42", "wsfed-caep-go-demo-user")
 	requireText(t, orderStatus, http.StatusOK, order, []string{"<h1>Order 42</h1>", "The PEP permitted <code>read</code>."})
-	writeStatus, write, _ := demoCall(app, http.MethodPost, "/orders/42", "wsfed-demo-user")
+	writeStatus, write, _ := demoCall(app, http.MethodPost, "/orders/42", "wsfed-caep-go-demo-user")
 	requireText(t, writeStatus, http.StatusForbidden, write, []string{"<h1>Not allowed</h1>", "The PEP denied <code>write</code> on order 42"})
-	_, pepAfter, _ := demoCall(app, http.MethodGet, "/?tab=pep", "wsfed-demo-user")
+	_, pepAfter, _ := demoCall(app, http.MethodGet, "/?tab=pep", "wsfed-caep-go-demo-user")
 	requireCounts(t, pepAfter, "pep-wsfed-go", 3, 2, 1)
-	liveStatus, live, _ := demoCall(app, http.MethodGet, "/live-status", "wsfed-demo-user")
+	liveStatus, live, _ := demoCall(app, http.MethodGet, "/live-status", "wsfed-caep-go-demo-user")
 	requireLiveCounts(t, liveStatus, live, 3, 2, 1)
 
 	deniedStatus, deniedHome, _ := demoCall(app, http.MethodGet, "/", "wsfed-demo-denied")

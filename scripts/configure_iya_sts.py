@@ -53,7 +53,7 @@ PEP_MODES = ("central", "local")
 SSF_CLIENT_KEY = "generated/ssf-client.key"
 SSF_CLIENT_CERT = "generated/ssf-client.crt"
 SSF_CLIENT_LABEL = "wsfed-caep-go demo SSF receiver"
-PEP_NAME = "pep-wsfed-demo"
+PEP_NAME = "pep-wsfed-caep-go-demo"
 PEP_KEY = "generated/pep-key.pem"
 PEP_KEY_IN_SECTION = "file:generated/pep-key.pem"
 PEP_GROUP = "remote-peps"
@@ -113,12 +113,12 @@ def usage() -> str:
                   their paths (default: unset; $PUBLIC_URL). Without it, a loopback realm and
                   reply URL follow the running demo's PORT, then $PORT. Any other host is left
                   as written.
-  --test-user     The test user to create (default: wsfed-demo-user).
+  --test-user     The test user to create (default: wsfed-caep-go-demo-user).
   --no-test-user  Do not create a test user.
   --pep [MODE]    Also set up the demo's embedded PEP, local (the default) or central. A bare
-                  --pep is local. The account name defaults to pep-wsfed-demo. attr1 is defined
+                  --pep is local. The account name defaults to pep-wsfed-caep-go-demo. attr1 is defined
                   and set only with --pep.
-  --pep-name      The PEP's service account (default: pep-wsfed-demo).
+  --pep-name      The PEP's service account (default: pep-wsfed-caep-go-demo).
   --dry-run       Print what would be done, and send nothing. No key and no secret is printed.
 
 The management API secret is ADMIN_API_CLIENT_SECRET or STS_ADMIN_API_CLIENT_SECRET."""
@@ -183,7 +183,7 @@ def parse_args(argv: list[str], env: dict | None = None) -> dict:
         "idp": (env.get("IYA_STS_URL") or "https://localhost:8081").rstrip("/"),
         "public_url": (env.get("PUBLIC_URL") or "http://localhost:3000").rstrip("/"),
         "public_url_given": bool(env.get("PUBLIC_URL")),
-        "test_user": "wsfed-demo-user",
+        "test_user": "wsfed-caep-go-demo-user",
         "dry_run": False,
         "help": False,
         "pep": None,
