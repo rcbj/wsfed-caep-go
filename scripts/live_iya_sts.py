@@ -83,7 +83,7 @@ PROFILE = {
     "configure": ["python3", "scripts/configure_iya_sts.py"],
     "config_file": "demo/wsfed.json",
     "password_env": "WSFED_DEMO_USER_PASSWORD",
-    "test_user": "wsfed-demo-user",
+    "test_user": "wsfed-caep-go-demo-user",
 }
 
 

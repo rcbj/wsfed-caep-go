@@ -56,7 +56,7 @@ assert issued[0]["body"]["password"] == "<one-time, generated>"
 from configure_iya_sts import orders_policy, pep_plan
 alfa = orders_policy()
 assert "urn:example:acr" in alfa and "attr1" in alfa and "abc123" in alfa
-plan = "\n".join(pep_plan(ssf, "https://localhost:8081", "pep-wsfed-demo", "local"))
+plan = "\n".join(pep_plan(ssf, "https://localhost:8081", "pep-wsfed-caep-go-demo", "local"))
 assert "subject.acr" in plan and "urn:example:acr" in plan
 assert "wsfed-caep-nodejs" not in plan and "CN=localhost" not in plan
 off_files = files_of(off)
