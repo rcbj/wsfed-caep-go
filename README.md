@@ -41,7 +41,7 @@ The generated certificate's common name defaults to `wsfed-caep-go relying party
 
 Ask iya-sts's authorization policy whether a signed-in person may act on a resource, through the embedded Remote PEP (the shared [`iya-pep-go`](https://github.com/rcbj/iya-pep-go) module; iya-sts [#1206](https://github.com/rcbj/iya-sts/issues/1206)). **[docs/remote-pep.md](docs/remote-pep.md) is the full guide**: setting up iya-sts, choosing `central` or `local`, every configuration member, obligations, policy-change events, operating it and troubleshooting.
 
-The PEP is optional, as the Rust library's `pep` feature is. It is compiled only with the `iyapep` build tag, and without it nothing links `github.com/rcbj/iya-pep-go`. A `pep` section in a build without the tag is refused when the relying party is created: `pep is configured, and this build has no embedded PEP: build with -tags iyapep (github.com/rcbj/iya-pep-go)`. `go.mod` pins the module to one commit. Both modes, `central` (AuthZEN at iya-sts) and `local` (decided in process), are compiled in with the tag.
+The PEP is optional, as the Rust library's `pep` feature is. It is compiled only with the `iyapep` build tag, and without it nothing links `github.com/rcbj/iya-pep-go`. A `pep` section in a build without the tag is refused when the relying party is created: `pep is configured, and this build has no embedded PEP: build with -tags iyapep (github.com/rcbj/iya-pep-go)`. `go.mod` requires the module by its released version (`v0.1.0`), never by a commit. Both modes, `central` (AuthZEN at iya-sts) and `local` (decided in process), are compiled in with the tag.
 
 ```bash
 go build -tags iyapep ./...
