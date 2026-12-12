@@ -64,6 +64,16 @@ default:
 
 `pdpUrl` defaults to the identity provider's entityID and `application` to the realm. Give the signals receiver `ReceiverOptions{Pep: party.EmbeddedPEP()}` so a `local` PEP hears of policy changes. The PEP's key must be its own: one that is `privateKey` or the receiver's TLS client key is refused.
 
+## Signature algorithms
+
+`VerifyCompactJWS` (Security Event Tokens) verifies with RS256, RS384, RS512, PS256, PS384, PS512 (an RSA key of at least 2048 bits), ES256, ES384, ES512 (fixed-width `r || s`), ES256K (secp256k1, RFC 8812), `EdDSA` on Ed25519 **and** Ed448 (RFC 8037: the key's `crv` decides, and a key is used only for its own curve), `Ed25519`, ML-DSA-44, ML-DSA-65, ML-DSA-87 (FIPS 204, pure, `kty` `AKP` keys of RFC 9964), SLH-DSA-SHA2-128s and SLH-DSA-SHAKE-128s (FIPS 205, pure), and the composites ML-DSA-44-ES256, ML-DSA-65-ES256, ML-DSA-65-ES384, ML-DSA-87-ES384 and ML-DSA-44-Ed25519 (draft-ietf-jose-pq-composite-sigs-07; the -03 raw ECDSA encodings, `x || y` and `r || s`, are accepted too) and ML-DSA-65-Ed25519 and ML-DSA-87-Ed448 (-03). Both halves of a composite must verify. The key must fit the algorithm: an AKP key's `alg` must name it, and an EC key's `crv` must be its curve. HMAC and `none` are refused.
+
+ML-DSA is Go's own `crypto/mldsa`. Ed448 and SLH-DSA come from [`github.com/cloudflare/circl`](https://github.com/cloudflare/circl) (BSD-3-Clause), secp256k1 from [`github.com/decred/dcrd/dcrec/secp256k1/v4`](https://github.com/decred/dcrd) (ISC); the standard library has neither.
+
+XML signatures (`SignatureMethod`) verify with `http://www.w3.org/2001/04/xmldsig-more#rsa-sha256`, `#rsa-sha384`, `#rsa-sha512`, `#ecdsa-sha256` and `#ecdsa-sha384` (RFC 9231; raw `r || s` as XML Signature 1.1 says, DER also accepted; P-256, P-384 or P-521), and `http://www.w3.org/2026/08/xmldsig-more#ml-dsa-44`, `#ml-dsa-65`, `#ml-dsa-87` and `#slh-dsa-sha2-128s` (draft-eastlake-rfc9231bis-xmlsec-uris-11, an individual draft whose URIs may change; pure, empty context, over the canonical SignedInfo). The key is the configured or metadata certificate's, never KeyInfo's alone; an ML-DSA or SLH-DSA certificate's subjectPublicKeyInfo (RFC 9881, RFC 9909) is read with `encoding/asn1`. SHA-1 is refused. When a Reference lists no canonicalization Transform (iya-sts's ECDSA signer lists only enveloped-signature), the reference is canonicalized with inclusive Canonical XML 1.0, as XMLDSig requires; exclusive is never assumed.
+
+`testdata/sig-interop` holds interop vectors signed by iya-sts (data only). `wsfed/sig_vectors_internal_test.go` runs every one through the Security Event Token receiver or the XML signature check, and fails when an algorithm on an allow-list has no vector that verifies.
+
 ## Goroutine safety
 
 - **Share one `*wsfed.RelyingParty` across every request goroutine.** `Login`, `HandleReply`, `Metadata`, the sign-out helpers and `Decide` may run at once. A reply's assertion is accepted once, whichever goroutine delivers it first (the `MemoryReplayCache` records each assertion id under a lock).
