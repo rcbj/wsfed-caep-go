@@ -25,12 +25,6 @@ const (
 	enveloped       = "http://www.w3.org/2000/09/xmldsig#enveloped-signature"
 )
 
-var signatureAlgs = map[string]crypto.Hash{
-	RSASHA256: crypto.SHA256,
-	"http://www.w3.org/2001/04/xmldsig-more#rsa-sha384": crypto.SHA384,
-	"http://www.w3.org/2001/04/xmldsig-more#rsa-sha512": crypto.SHA512,
-}
-
 var digestAlgs = map[string]crypto.Hash{
 	"http://www.w3.org/2001/04/xmlenc#sha256":       crypto.SHA256,
 	"http://www.w3.org/2001/04/xmldsig-more#sha384": crypto.SHA384,
@@ -184,7 +178,9 @@ func removeEnveloped(el *etree.Element) {
 }
 
 func referenceC14N(element, signature *etree.Element, transforms []*etree.Element) ([]byte, string, error) {
-	algorithm := excC14N
+	// With no canonicalization Transform listed, the node-set is serialized
+	// with inclusive Canonical XML 1.0 (XMLDSig 4.4.3.2), never exclusive.
+	algorithm := c14n10
 	prefixes := ""
 	envelopedSeen := false
 	for _, transform := range transforms {
@@ -252,13 +248,12 @@ func verifySigned(el *etree.Element, certs []*x509.Certificate, what string) (st
 		return "", fail("signature", what+"'s signature uses the canonicalization "+shown+", which is refused")
 	}
 	sigAlg := algorithmOf(signedInfo, "SignatureMethod")
-	hashID, ok := signatureAlgs[sigAlg]
-	if !ok {
+	if _, ok := xmlSignatureMethods[sigAlg]; !ok {
 		shown := sigAlg
 		if shown == "" {
 			shown = "(none)"
 		}
-		return "", fail("signature", what+"'s signature uses "+shown+", which is refused (SHA-1 and non-RSA algorithms are not accepted)")
+		return "", fail("signature", what+"'s signature uses "+shown+", which is refused (accepted: "+strings.Join(xmlSignatureMethodURIs, ", ")+")")
 	}
 	refs := children(signedInfo, NSDS, "Reference")
 	if len(refs) != 1 {
@@ -327,22 +322,16 @@ func verifySigned(el *etree.Element, certs []*x509.Certificate, what string) (st
 	if decErr != nil {
 		return "", fail("signature", what+"'s signature does not verify against the identity provider's certificate: "+decErr.Error())
 	}
-	hashed, err := digestBytes(hashID, infoBytes)
-	if err != nil {
-		return "", err
-	}
 	reason := "the signature does not verify"
 	for _, cert := range certs {
-		pub, ok := cert.PublicKey.(*rsa.PublicKey)
-		if !ok {
-			reason = "the certificate key is not RSA"
+		if !xmlSignatureKeyFits(sigAlg, cert) {
+			reason = "the certificate's key cannot make " + sigAlg + " signatures"
 			continue
 		}
-		if err := rsa.VerifyPKCS1v15(pub, hashID, hashed, sigBytes); err != nil {
-			reason = err.Error()
-			continue
+		if verifyXMLSignatureValue(sigAlg, cert, infoBytes, sigBytes) {
+			return string(refC14N), nil
 		}
-		return string(refC14N), nil
+		reason = "the signature does not verify"
 	}
 	return "", fail("signature", what+"'s signature does not verify against the identity provider's certificate: "+reason)
 }
