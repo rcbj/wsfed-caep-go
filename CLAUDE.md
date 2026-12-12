@@ -11,7 +11,7 @@ Go port of the server-side WS-Federation relying party. Import `github.com/rcbj/
 
 `wsfed.FromFile("wsfed.json", nil)`, then `Login` and `HandleReply`. JSON keys are the Node keys. Exported methods are Go names: `FromFile`, `Login`, `HandleReply`, `ResolveConfig`, `ReadConfigFile`.
 
-The party accepts SAML 2.0 assertions with bearer confirmation `urn:oasis:names:tc:SAML:2.0:cm:bearer`. It reads IdP metadata, writes RP metadata, verifies XML signatures (rsa-sha256 is `http://www.w3.org/2001/04/xmldsig-more#rsa-sha256`), decrypts encrypted elements, and caches assertion ids. Status success is `urn:oasis:names:tc:SAML:2.0:status:Success`. The default subject attribute is `http://schemas.xmlsoap.org/ws/2005/05/identity/claims/nameidentifier`. `wsfed-caep generate-keys` writes a self-signed RSA key pair. The subject key identifier is the SHA-1 of the PKCS#1 public key.
+The party accepts SAML 2.0 assertions with bearer confirmation `urn:oasis:names:tc:SAML:2.0:cm:bearer`. It reads IdP metadata, writes RP metadata, verifies XML signatures (every method in README [Signature algorithms](README.md#signature-algorithms)), decrypts encrypted elements, and caches assertion ids. Status success is `urn:oasis:names:tc:SAML:2.0:status:Success`. The default subject attribute is `http://schemas.xmlsoap.org/ws/2005/05/identity/claims/nameidentifier`. `wsfed-caep generate-keys` writes a self-signed RSA key pair. The subject key identifier is the SHA-1 of the PKCS#1 public key.
 
 ## signals
 
@@ -27,7 +27,7 @@ docker build --target test .
 
 The `test` stage runs `go test ./...` in `golang:1.27-bookworm`. GitHub Actions uses that command. Do not run the Go toolchain on the host. The demo image does not run the suite.
 
-Go covers the stub IdP (a signed SAML assertion the library accepts), replay, metadata, the self-signed certificate, the SSF poll receiver, the embedded PEP (`wsfed/pep_test.go`, run with `-tags iyapep`, which does not skip; `wsfed/pep_off_test.go` without the tag), the setup script's signals and `--pep` behavior, the demo handler, and the `idpCa` trust chain (`wsfed/trust_chain_test.go`). No live iya-sts. XML signatures use exclusive canonicalization from `github.com/russellhaering/goxmldsig` and an RSA-SHA256 check in this module. This tree does not wrap another WS-Federation relying party.
+Go covers the stub IdP (a signed SAML assertion the library accepts), replay, metadata, the self-signed certificate, the SSF poll receiver, the embedded PEP (`wsfed/pep_test.go`, run with `-tags iyapep`, which does not skip; `wsfed/pep_off_test.go` without the tag), the setup script's signals and `--pep` behavior, the demo handler, and the `idpCa` trust chain (`wsfed/trust_chain_test.go`). No live iya-sts. XML signatures use the canonicalizers of `github.com/russellhaering/goxmldsig` (the one the Reference lists; inclusive C14N 1.0 when it lists none) and the SignatureMethod table in `wsfed/sigxml.go`. This tree does not wrap another WS-Federation relying party.
 
 ### Live sign-in and nightly
 
@@ -55,7 +55,7 @@ A `pep` object in the configuration is `github.com/rcbj/iya-pep-go`. **The PEP i
 
 ## Signature algorithms
 
-`wsfed/sigalgs.go` holds ES256K, Ed448, ML-DSA, SLH-DSA and the composite ML-DSA verification (shared, word for word apart from the package line, with the other Go auth libraries), `wsfed/sigxml.go` the XML SignatureMethod table and `verifyXMLSignatureValue`. `jwkFitsAlg` decides which JWKs may verify an algorithm. A new algorithm goes on the allow-list only with a vector in `testdata/sig-interop` that verifies; `wsfed/sig_vectors_internal_test.go` fails otherwise. README *Signature algorithms* lists them.
+README [Signature algorithms](README.md#signature-algorithms) is the one list of what is verified (JWS and XML SignatureMethod URIs, certificate keys, runtime); do not repeat it here. Code: `wsfed/sigalgs.go` (shared, word for word apart from the package line, with the other Go auth libraries: change them together), `wsfed/ssf_jws.go`, `wsfed/sigxml.go`, `wsfed/signature.go`; `jwkFitsAlg` decides which JWKs may verify an algorithm. An algorithm goes on an allow-list only with a vector in `wsfed/testdata/sig-interop` that verifies; `wsfed/sig_vectors_internal_test.go` fails otherwise. An ECDSA assertion from iya-sts nested in a RSTR fails its digest (rcbj/iya-sts#2692: no exc-c14n Transform, so inclusive C14N applies); `TestEmbeddedAssertionUsesTheListedCanonicalization` holds that. Do not "fix" it by assuming exclusive.
 
 ## Releases
 
