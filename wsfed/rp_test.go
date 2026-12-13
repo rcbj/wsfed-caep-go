@@ -564,7 +564,8 @@ func TestReplay(t *testing.T) {
 }
 
 func TestDecryptsEncryptedAssertions(t *testing.T) {
-	rp := mustRP(t, cfg(nil, nil))
+	// AES-CBC is accepted only with allowCbcDecryption (TestCBCNeedsTheOptIn).
+	rp := mustRP(t, cfg(map[string]any{"allowCbcDecryption": true}, nil))
 	for _, name := range []string{"aes-256-gcm", "aes-128-cbc"} {
 		made, err := stubidp.SignedAssertion(nil)
 		if err != nil {
@@ -697,4 +698,19 @@ func TestStatusSuccessConstant(t *testing.T) {
 	if wsfed.DefaultSubjectAttribute != "http://schemas.xmlsoap.org/ws/2005/05/identity/claims/nameidentifier" {
 		t.Fatal(wsfed.DefaultSubjectAttribute)
 	}
+}
+
+func TestCBCNeedsTheOptIn(t *testing.T) {
+	rp := mustRP(t, cfg(nil, nil))
+	made, err := stubidp.SignedAssertion(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	enc, err := stubidp.Encrypt(made.XML, "aes-128-cbc", "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	result, _ := stubidp.WResult(&stubidp.WResultOptions{Token: &enc})
+	_, err = post(rp, result, str("_r"), nil, nil)
+	rejects(t, err, "decryption", "AES-CBC is refused")
 }
