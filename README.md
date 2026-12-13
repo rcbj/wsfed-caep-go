@@ -5,7 +5,7 @@ SPDX-License-Identifier: MIT
 
 # wsfed-caep
 
-Server-side WS-Federation relying party for Go. It accepts SAML 2.0 bearer assertions, reads identity-provider federation metadata, writes relying-party metadata, verifies XML signatures, decrypts encrypted assertions, and remembers assertion ids so a bearer token cannot be replayed. A Shared Signals poll receiver for CAEP and RISC is included. The relying party does not start that receiver.
+Server-side WS-Federation relying party for Go. It accepts SAML 2.0 bearer assertions, reads identity-provider federation metadata, writes relying-party metadata, verifies XML signatures, decrypts encrypted assertions, NameIDs and attributes (see [Encryption algorithms](#encryption-algorithms)), and remembers assertion ids so a bearer token cannot be replayed. A Shared Signals poll receiver for CAEP and RISC is included. The relying party does not start that receiver.
 
 License: MIT. Module `github.com/rcbj/wsfed-caep-go`, package `wsfed`. A release happens when the library's files changed since the last release's tag: `release.yml` takes one patch above the highest published version, publishes it, and creates the matching tag and GitHub Release. A change to tests, the demo, or the docs releases nothing. To choose a version or start a new minor, raise `VERSION`; the version is stamped in CI and is not committed, so the manifests can trail what is published. `develop` and `main` are the same commit when this tree is published; nothing here creates a remote.
 
@@ -66,6 +66,10 @@ default:
 
 ## Signature algorithms
 
+What this relying party verifies, what it signs, and (in [Encryption algorithms](#encryption-algorithms)) what it decrypts.
+
+### Verified
+
 Every signature an iya-sts identity provider can put on what this library receives is verified: JWS on Security Event Tokens (`wsfed/sigalgs.go`, `wsfed/ssf_jws.go`) and XML Signature on the SAML 2.0 assertion in the RequestSecurityTokenResponse (`wsfed/sigxml.go`, `wsfed/signature.go`). The verifier takes the algorithm from its own list and the key, never from the token alone.
 
 | Algorithm | Kind | Verified on | Notes |
@@ -112,6 +116,38 @@ Every signature an iya-sts identity provider can put on what this library receiv
 - **rcbj/iya-sts#2692.** Until it is fixed, an ECDSA-signed assertion from iya-sts fails its digest once it is nested, and in WS-Federation the assertion is always nested in the RSTR. iya-sts omits the exclusive-c14n Transform on its ECDSA signatures, so the inclusive form carries the enclosing namespaces. ECDSA-signed iya-sts tokens therefore do not verify with this relying party yet; RSA and post-quantum ones do. This library follows XML Signature and does not work around it.
 - **Runtime.** Go 1.27 or later (`go.mod`; the images use `golang:1.27`). RSA, ECDSA on the NIST curves, Ed25519 and ML-DSA (`crypto/mldsa`) are Go's standard library. Ed448 and SLH-DSA come from [`github.com/cloudflare/circl`](https://github.com/cloudflare/circl) v1.6.5 (BSD-3-Clause) and secp256k1 from [`github.com/decred/dcrd/dcrec/secp256k1/v4`](https://github.com/decred/dcrd) v4.4.1 (ISC); the standard library has neither. Canonicalization is [`github.com/russellhaering/goxmldsig`](https://github.com/russellhaering/goxmldsig) v1.6.1 (Apache-2.0).
 - **Interop.** `wsfed/testdata/sig-interop` holds vectors produced by iya-sts's own signer (data only). `wsfed/sig_vectors_internal_test.go` runs every one through the Security Event Token receiver or the XML signature check, and fails if an algorithm on either allow-list has no vector that verifies.
+
+### Signed by the library
+
+WS-Federation itself signs nothing here. The sign-in request (`wa=wsignin1.0`, `RelyingParty.Login`) and the sign-out request (`wa=wsignout1.0`, `RelyingParty.Logout`) are plain query strings, as passive WS-Federation defines them, and the relying-party metadata (`WriteRPMetadata`) is written unsigned. The relying party's `privateKey` is used to decrypt (below), not to sign. What the library does sign:
+
+| What is signed | Algorithms offered | Default | Key types / sizes | How it is chosen (config option) |
+|---|---|---|---|---|
+| An enveloped XML signature from the exported helper `SignEnveloped` (`wsfed/signature.go`). No sign-in, sign-out or metadata path calls it; the stub identity provider (`stubidp`) uses it. | SignatureMethod `http://www.w3.org/2001/04/xmldsig-more#rsa-sha256` (RSASSA-PKCS1-v1_5, SHA-256) only; DigestMethod `http://www.w3.org/2001/04/xmlenc#sha256`; CanonicalizationMethod and Reference Transforms `http://www.w3.org/2000/09/xmldsig#enveloped-signature` + `http://www.w3.org/2001/10/xml-exc-c14n#`; the certificate in `KeyInfo/X509Data` | the only one | An `*rsa.PrivateKey` the caller passes; no size check | Not configurable |
+| The self-signed certificate from `wsfed-caep generate-keys` and the exported `CreateSelfSignedKeyPair` (`wsfed/x509util.go`) | `sha256WithRSAEncryption` (`1.2.840.113549.1.1.11`) | the only one | A new RSA key: 3072 bits by default; the CLI takes `--bits` 2048, 3072 or 4096, while the function takes any `bits` `rsa.GenerateKey` accepts | `--bits` (CLI) or the `bits` argument |
+| The embedded PEP's RFC 7523 self-assertion and its DPoP proofs (build tag `iyapep` only), signed by the [`iya-pep-go`](https://github.com/rcbj/iya-pep-go) dependency, not by this module | `ES256` for an EC P-256 `pep.assertionKey`, `RS256` for an RSA one | follows the key | EC P-256, or RSA of 2048 bits or more | `pep.assertionKey` ([docs/remote-pep.md](docs/remote-pep.md)) |
+
+The Shared Signals receiver's mutual-TLS client identity (`ssf.clientCertificate`/`ssf.clientKey`, else `certificate`/`privateKey`) signs only inside the TLS handshake, which Go's `crypto/tls` does.
+
+## Encryption algorithms
+
+The library performs no encryption. It decrypts what an identity provider encrypted to the relying party's `certificate`, with its `privateKey` (RSA only: `loadPrivateKey` in `wsfed/config.go` reads PKCS#8 or PKCS#1 RSA and refuses any other key, and the configured certificate must be that RSA key's). `decryptElement` (`wsfed/encryption.go`) does every decryption; the token check in `wsfed/token.go` calls it for each element below. TLS to the metadata URL and the Shared Signals transmitter is Go's `crypto/tls`, not this library's.
+
+**Decryption (identity provider → relying party)**
+
+| What | Key management (key transport) | Content encryption | Refused | Config |
+|---|---|---|---|---|
+| `saml:EncryptedAssertion` in the RSTR, or a bare `xenc:EncryptedData` in its place | `xenc:EncryptedKey` (the first one under the element) with `http://www.w3.org/2001/04/xmlenc#rsa-oaep-mgf1p` (MGF1 SHA-1; DigestMethod absent or `http://www.w3.org/2000/09/xmldsig#sha1`) or `http://www.w3.org/2009/xmlenc11#rsa-oaep` with DigestMethod `…xmldsig#sha1`, `http://www.w3.org/2001/04/xmlenc#sha256`, `http://www.w3.org/2001/04/xmldsig-more#sha384` or `http://www.w3.org/2001/04/xmlenc#sha512` and an `xenc11:MGF` (`http://www.w3.org/2009/xmlenc11#mgf1sha1`, `#mgf1sha256`, `#mgf1sha384`, `#mgf1sha512`) naming the same hash; the default for both is SHA-1. Empty OAEP label (`rsa.DecryptOAEP`) | `http://www.w3.org/2009/xmlenc11#aes128-gcm`, `#aes192-gcm`, `#aes256-gcm` (12-octet IV, 128-bit tag), and `http://www.w3.org/2001/04/xmlenc#aes128-cbc`, `#aes192-cbc`, `#aes256-cbc` (16-octet IV; XML Encryption padding, of which only the last octet, 1 to 16, is read); the unwrapped key must be the cipher's length | RSA PKCS#1 v1.5 key transport (`http://www.w3.org/2001/04/xmlenc#rsa-1_5`) and any other key transport or key agreement (ECDH-ES, key wrap, `xenc:AgreementMethod`); a missing `EncryptedKey`; OAEP whose digest and MGF1 hash differ (so `rsa-oaep-mgf1p` with a SHA-256 digest is refused); `xenc:OAEPparams` is not read; TripleDES and every other content cipher | `privateKey` + `certificate` (both or neither); `wantAssertionsEncrypted: true` refuses an unencrypted assertion and needs them |
+| `saml:EncryptedID` in the Subject | as above | as above | as above | as above |
+| `saml:EncryptedAttribute` in an AttributeStatement | as above | as above | as above | as above |
+
+The decrypted assertion must still carry a valid signature from the identity provider (*Verified*); decryption never stands in for it.
+
+**Encryption keys in metadata.** With a `certificate`, `WriteRPMetadata` (`wsfed/metadata.go`) publishes it in `<md:KeyDescriptor use="encryption">` with these `md:EncryptionMethod`s, in order (`encryptionMethods`): `http://www.w3.org/2009/xmlenc11#aes256-gcm`, `http://www.w3.org/2009/xmlenc11#aes128-gcm`, `http://www.w3.org/2009/xmlenc11#rsa-oaep`, `http://www.w3.org/2001/04/xmlenc#rsa-oaep-mgf1p`. AES-192-GCM and the CBC ciphers are accepted but not advertised. The identity provider's own encryption keys are not read.
+
+All of it is Go's standard library (`crypto/rsa`, `crypto/aes`, `crypto/cipher`, `crypto/sha1`, `crypto/sha256`, `crypto/sha512`); no build tag gates it.
+
+**Other cryptography.** Sign-in request ids (the `id` in `wctx`): 20 octets from `crypto/rand`, hex. Replay cache (`MemoryReplayCache`): assertion ids kept verbatim, not hashed. `generate-keys`: the subject and authority key identifiers are the SHA-1 of the PKCS#1 public key (an identifier, not a security function); certificate serials are 16 octets from `crypto/rand`. With `iyapep`, the PEP's key is compared with `privateKey` and the receiver's TLS key by RFC 7638 thumbprint (SHA-256). No PKCE, no session cookie and no state MAC: the session is the application's.
 
 ## Goroutine safety
 
