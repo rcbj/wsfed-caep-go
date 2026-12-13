@@ -4,7 +4,10 @@
 package wsfed
 
 import (
+	"crypto/rsa"
 	"crypto/x509"
+	"crypto/x509/pkix"
+	"encoding/asn1"
 	"encoding/pem"
 	"net/url"
 	"strings"
@@ -12,11 +15,40 @@ import (
 	"github.com/beevik/etree"
 )
 
-var encryptionMethods = []string{
-	"http://www.w3.org/2009/xmlenc11#aes256-gcm",
-	"http://www.w3.org/2009/xmlenc11#aes128-gcm",
-	"http://www.w3.org/2009/xmlenc11#rsa-oaep",
-	"http://www.w3.org/2001/04/xmlenc#rsa-oaep-mgf1p",
+// metadataEncryptionMethods is the md:EncryptionMethod list for the key in
+// certificate: exactly what the relying party decrypts with it (the GCM
+// ciphers, the CBC ones only when allowCBC, then the key's transport). ok is
+// false when the key is not published: an EC key, which iya-sts refuses in
+// metadata until rcbj/iya-sts#2710, or one the relying party cannot use.
+func metadataEncryptionMethods(certificate *x509.Certificate, allowCBC bool) ([]string, bool) {
+	var transports []string
+	switch certificate.PublicKey.(type) {
+	case *rsa.PublicKey:
+		transports = []string{xencRSAOAEP11, xencRSAOAEPMGF1P}
+	case nil:
+		var info struct {
+			Algorithm pkix.AlgorithmIdentifier
+			PublicKey asn1.BitString
+		}
+		if _, err := asn1.Unmarshal(certificate.RawSubjectPublicKeyInfo, &info); err != nil {
+			return nil, false
+		}
+		for uri, oid := range map[string]asn1.ObjectIdentifier{xencMLKEM512: xencOIDMLKEM512, xencMLKEM768: xencOIDMLKEM768, xencMLKEM1024: xencOIDMLKEM1K} {
+			if info.Algorithm.Algorithm.Equal(oid) {
+				transports = []string{uri}
+			}
+		}
+	}
+	if len(transports) == 0 {
+		return nil, false
+	}
+	var methods []string
+	for _, c := range xencContentCiphers {
+		if xencCiphers[c].gcm || allowCBC {
+			methods = append(methods, c)
+		}
+	}
+	return append(methods, transports...), true
 }
 
 // IdPMetadata is the security token service this relying party talks to.
@@ -183,12 +215,23 @@ func certPEMBody(cert *x509.Certificate) string {
 	return pemBody(string(block))
 }
 
-// WriteRPMetadata writes an ApplicationServiceType entity descriptor.
+// WriteRPMetadata writes an ApplicationServiceType entity descriptor. The
+// encryption KeyDescriptor carries an RSA or ML-KEM certificate with the
+// methods the relying party decrypts (AES-GCM; AES-CBC is not listed); an
+// EC certificate is left out (rcbj/iya-sts#2710).
 func WriteRPMetadata(realm, replyURL string, certificate *x509.Certificate) string {
+	return writeRPMetadata(realm, replyURL, certificate, false)
+}
+
+func writeRPMetadata(realm, replyURL string, certificate *x509.Certificate, allowCBC bool) string {
 	key := ""
+	encMethods, publish := []string(nil), false
 	if certificate != nil {
+		encMethods, publish = metadataEncryptionMethods(certificate, allowCBC)
+	}
+	if publish {
 		var methods strings.Builder
-		for _, method := range encryptionMethods {
+		for _, method := range encMethods {
 			methods.WriteString("\n      <md:EncryptionMethod Algorithm=\"" + method + "\"/>")
 		}
 		key = "    <md:KeyDescriptor use=\"encryption\">\n" +

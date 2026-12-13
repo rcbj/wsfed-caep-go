@@ -11,6 +11,7 @@ import (
 	"crypto/sha256"
 	"crypto/x509"
 	"encoding/pem"
+	"fmt"
 	"strings"
 	"time"
 )
@@ -118,6 +119,9 @@ func CreateSelfSignedKeyPair(commonName string, days, bits int) (*KeyPair, error
 	}
 	if bits == 0 {
 		bits = 3072
+	}
+	if bits < xencMinRSABits {
+		return nil, fmt.Errorf("an RSA key of %d bits is too small; at least %d are required", bits, xencMinRSABits)
 	}
 	privateKey, err := rsa.GenerateKey(rand.Reader, bits)
 	if err != nil {

@@ -4,7 +4,6 @@
 package wsfed
 
 import (
-	"crypto/rsa"
 	"crypto/x509"
 	"regexp"
 	"strings"
@@ -42,7 +41,7 @@ type tokenContext struct {
 	ReplyURL                string
 	IdPEntityID             string
 	IdPCertificates         []*x509.Certificate
-	DecryptionKey           *rsa.PrivateKey
+	Decryption              xmlDecryptOptions
 	ClockSkewMs             int
 	WantAssertionsEncrypted bool
 	Replay                  *MemoryReplayCache
@@ -204,11 +203,11 @@ func ValidateToken(wresult string, ctx tokenContext) (*Login, error) {
 		}
 		assertion = token
 	} else if isEl(token, NSSaml, "EncryptedAssertion") || isEl(token, NSXenc, "EncryptedData") {
-		if ctx.DecryptionKey == nil {
+		if len(ctx.Decryption.keys) == 0 {
 			return nil, fail("decryption", "the assertion is encrypted, and this relying party has no privateKey to decrypt it with")
 		}
 		encrypted = true
-		plain, err := decryptElement(token, ctx.DecryptionKey)
+		plain, err := decryptElement(token, ctx.Decryption)
 		if err != nil {
 			return nil, err
 		}
@@ -278,10 +277,10 @@ func ValidateToken(wresult string, ctx tokenContext) (*Login, error) {
 		return nil, err
 	}
 	if nameID == nil && encryptedID != nil {
-		if ctx.DecryptionKey == nil {
+		if len(ctx.Decryption.keys) == 0 {
 			return nil, fail("decryption", "the NameID is encrypted, and this relying party has no privateKey to decrypt it with")
 		}
-		plain, err := decryptElement(encryptedID, ctx.DecryptionKey)
+		plain, err := decryptElement(encryptedID, ctx.Decryption)
 		if err != nil {
 			return nil, err
 		}
@@ -415,10 +414,10 @@ func ValidateToken(wresult string, ctx tokenContext) (*Login, error) {
 	for _, statement := range children(assertion, NSSaml, "AttributeStatement") {
 		var decrypted []*etree.Element
 		for _, encryptedAttr := range children(statement, NSSaml, "EncryptedAttribute") {
-			if ctx.DecryptionKey == nil {
+			if len(ctx.Decryption.keys) == 0 {
 				return nil, fail("decryption", "an attribute is encrypted, and this relying party has no privateKey to decrypt it with")
 			}
-			plain, err := decryptElement(encryptedAttr, ctx.DecryptionKey)
+			plain, err := decryptElement(encryptedAttr, ctx.Decryption)
 			if err != nil {
 				return nil, err
 			}
