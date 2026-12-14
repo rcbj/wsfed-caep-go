@@ -61,7 +61,7 @@ api xacml/issue-pep-credential "$(jq -n --rawfile csr pep-key.csr \
   '{name: "pep-orders", csr: $csr, application: "<the realm>"}')"
 ```
 
-`application` binds the PEP to the application in the same call (`POST /admin-api/xacml/set-pep-application` does it on its own). An EC P-256 key is preferred; RSA of 2048 bits or more is accepted. **The key must be the PEP's own**: this library refuses a configuration where it is `privateKey` (the relying party's signing and decryption key) or the signals receiver's TLS client key (see *Credentials*).
+`application` binds the PEP to the application in the same call (`POST /admin-api/xacml/set-pep-application` does it on its own). An EC P-256 key is preferred; RSA of 2048 bits or more is accepted. **The key must be the PEP's own**: this library refuses a configuration where it is `privateKey` (the relying party's decryption key, which signs nothing in WS-Federation) or the signals receiver's TLS client key (see *Credentials*).
 
 Console: **Protocols → XACML → Remote PEPs**, **Certify the key**, then the PEP's Overview, **Embedded in an application**.
 
@@ -259,7 +259,7 @@ The relying party's WS-Federation key pair (`privateKey`, `certificate`) and its
 
 A changed key file drops every token. iya-pep-go logs and returns no token, key or proof.
 
-**Separate from the application's keys.** `wsfed.Create` refuses a `pep.assertionKey` that is `privateKey` (`pep.assertionKey is the relying party's privateKey (its signing and decryption key); the PEP needs a key of its own`), and `wsfed.NewSignalsReceiver` refuses one that is the receiver's TLS client key (`the receiver's TLS client key is pep.assertionKey; the PEP needs a key of its own`). Both compare RFC 7638 thumbprints, and a key that cannot be thumbprinted is refused too. The PEP's tokens are bound to its key, so a shared key would let whoever holds the application's key obtain the PEP's tokens and act as the PEP.
+**Separate from the application's keys.** `wsfed.Create` refuses a `pep.assertionKey` that is `privateKey` (`pep.assertionKey is the relying party's privateKey (its decryption key); the PEP needs a key of its own`), and `wsfed.NewSignalsReceiver` refuses one that is the receiver's TLS client key (`the receiver's TLS client key is pep.assertionKey; the PEP needs a key of its own`). Both compare RFC 7638 thumbprints, and a key that cannot be thumbprinted is refused too. The PEP's tokens are bound to its key, so a shared key would let whoever holds the application's key obtain the PEP's tokens and act as the PEP.
 
 **Rotation.** The install script's `--pep` keeps an existing account and key and only binds them again, so it is safe to run as often as you like. To replace the key, delete `demo/generated/pep-key.pem` and run `--pep <mode>` again (a new key is made and certified), then revoke the old certificate on **Protocols → XACML → Remote PEPs**. Done by hand, *Operate it* above has the steps.
 

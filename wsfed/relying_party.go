@@ -142,7 +142,7 @@ func (rp *RelyingParty) loadedIdp() (*IdPMetadata, error) {
 
 // Metadata is this relying party's federation metadata.
 func (rp *RelyingParty) Metadata() string {
-	return WriteRPMetadata(rp.Config.Realm, rp.Config.ReplyURL, rp.Config.Certificate)
+	return writeRPMetadata(rp.Config.Realm, rp.Config.ReplyURL, rp.Config.Certificate, rp.Config.AllowCBCDecryption)
 }
 
 func newID() (string, error) {
@@ -301,7 +301,7 @@ func (rp *RelyingParty) HandleReply(request ReplyRequest, requestIDs []string) (
 		ReplyURL:                rp.Config.ReplyURL,
 		IdPEntityID:             idp.EntityID,
 		IdPCertificates:         idp.SigningCertificates,
-		DecryptionKey:           rp.Config.PrivateKey,
+		Decryption:              xmlDecryptOptions{keys: rp.Config.decryption, allowCBC: rp.Config.AllowCBCDecryption},
 		ClockSkewMs:             rp.Config.ClockSkewMs,
 		WantAssertionsEncrypted: rp.Config.WantAssertionsEncrypted,
 		Replay:                  rp.replay,

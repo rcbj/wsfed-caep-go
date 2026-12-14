@@ -274,7 +274,7 @@ func (rp *RelyingParty) startPep() error {
 		}
 		if thumb == built.KeyThumbprint() {
 			built.Stop()
-			return fail("config", "pep.assertionKey is the relying party's privateKey (its signing and decryption key); the PEP needs a key of its own")
+			return fail("config", "pep.assertionKey is the relying party's privateKey (its decryption key); the PEP needs a key of its own")
 		}
 	}
 	if err := built.Start(); err != nil {

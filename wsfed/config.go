@@ -29,11 +29,16 @@ type Resolved struct {
 	RequestTokenType        bool
 	SignalsSet              bool
 	Signals                 bool
-	PrivateKey              *rsa.PrivateKey
-	PrivateKeyPEM           string
-	Certificate             *x509.Certificate
-	IdPCA                   string
-	IdPEntityID             string
+	// PrivateKey is the decryption key when it is RSA, and nil for an EC or
+	// ML-KEM key (PrivateKeyPEM holds every type).
+	PrivateKey    *rsa.PrivateKey
+	PrivateKeyPEM string
+	Certificate   *x509.Certificate
+	// AllowCBCDecryption admits AES-CBC content (allowCbcDecryption).
+	AllowCBCDecryption bool
+	decryption         []*xmlDecryptKey
+	IdPCA              string
+	IdPEntityID        string
 	// Pep is the prepared pep section, or nil when the configuration has none.
 	// pdpUrl and application are filled when the relying party starts, from
 	// the identity provider's entityID and the realm.
@@ -53,6 +58,10 @@ func (r *Resolved) SsfTLSClient() (cert, key string, ok bool) {
 	}
 	if r.SsfClientCertificate != "" && r.SsfClientKey != "" {
 		return r.SsfClientCertificate, r.SsfClientKey, true
+	}
+	if r.Certificate != nil && r.PrivateKey == nil && len(r.decryption) == 1 && r.decryption[0].kind == "ec" {
+		// An EC key serves TLS as it is; an ML-KEM key cannot.
+		return string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: r.Certificate.Raw})), r.PrivateKeyPEM, true
 	}
 	if r.Certificate == nil || r.PrivateKey == nil {
 		return "", "", false
@@ -74,6 +83,7 @@ func (r *Resolved) sameCore(o *Resolved) bool {
 		r.ClockSkewMs == o.ClockSkewMs && r.WantAssertionsEncrypted == o.WantAssertionsEncrypted &&
 		r.AllowUnsolicited == o.AllowUnsolicited && r.RequestTokenType == o.RequestTokenType &&
 		r.IdPCA == o.IdPCA && r.IdPEntityID == o.IdPEntityID &&
+		r.AllowCBCDecryption == o.AllowCBCDecryption && r.PrivateKeyPEM == o.PrivateKeyPEM &&
 		sameKey(r.PrivateKey, o.PrivateKey) && sameCert(r.Certificate, o.Certificate)
 }
 
@@ -203,21 +213,12 @@ func idpMetadataRef(value, baseDir string) (string, error) {
 	return filepath.Join(baseDir, value), nil
 }
 
-func loadPrivateKey(pemText string) (*rsa.PrivateKey, error) {
-	block, _ := pem.Decode([]byte(pemText))
-	if block == nil {
-		return nil, fail("config", "the private key or certificate cannot be read: not a PEM")
-	}
-	if key, err := x509.ParsePKCS8PrivateKey(block.Bytes); err == nil {
-		rsaKey, ok := key.(*rsa.PrivateKey)
-		if !ok {
-			return nil, fail("config", "the private key is not RSA; an RSA key is required")
-		}
-		return rsaKey, nil
-	}
-	key, err := x509.ParsePKCS1PrivateKey(block.Bytes)
+// loadPrivateKey reads the relying party's decryption key: RSA of 2048 bits
+// or more, EC P-256/P-384/P-521, or ML-KEM-512/768/1024 (xmlenc.go).
+func loadPrivateKey(pemText string) (*xmlDecryptKey, error) {
+	key, err := parseXMLDecryptKey(pemText)
 	if err != nil {
-		return nil, failCause("config", "the private key or certificate cannot be read: "+err.Error(), err)
+		return nil, failCause("config", "the private key cannot be used: "+err.Error(), err)
 	}
 	return key, nil
 }
@@ -281,6 +282,10 @@ func ResolveConfig(config map[string]any, baseDir string) (*Resolved, error) {
 	if err != nil {
 		return nil, err
 	}
+	allowCBC, err := flag(config["allowCbcDecryption"], hasKey(config, "allowCbcDecryption"), false, "allowCbcDecryption")
+	if err != nil {
+		return nil, err
+	}
 	allow, err := flag(config["allowUnsolicited"], hasKey(config, "allowUnsolicited"), false, "allowUnsolicited")
 	if err != nil {
 		return nil, err
@@ -292,6 +297,7 @@ func ResolveConfig(config map[string]any, baseDir string) (*Resolved, error) {
 	out := &Resolved{
 		Realm: realm, ReplyURL: reply, IdPMetadata: meta, ClockSkewMs: skewMs,
 		WantAssertionsEncrypted: want, AllowUnsolicited: allow, RequestTokenType: requestType,
+		AllowCBCDecryption: allowCBC,
 	}
 	if !signals {
 		out.SignalsSet = true
@@ -326,12 +332,12 @@ func ResolveConfig(config map[string]any, baseDir string) (*Resolved, error) {
 		if err != nil {
 			return nil, err
 		}
-		pub, ok := certificate.PublicKey.(*rsa.PublicKey)
-		if !ok || pub.N.Cmp(privateKey.N) != 0 || pub.E != privateKey.E {
+		if !privateKey.matchesCertificate(certificate) {
 			return nil, fail("config", "the certificate is not for the private key")
 		}
-		out.PrivateKey = privateKey
+		out.PrivateKey = privateKey.rsa
 		out.PrivateKeyPEM = keyPEM
+		out.decryption = []*xmlDecryptKey{privateKey}
 		out.Certificate = certificate
 	} else if out.WantAssertionsEncrypted {
 		return nil, fail("config", "wantAssertionsEncrypted needs privateKey and certificate: the assertion is encrypted to them")
