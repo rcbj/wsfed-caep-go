@@ -65,7 +65,7 @@ func signIn(a *App, user string) (string, error) {
 		}
 	}
 	parsed, _ := url.Parse(location)
-	pending := setCookie(fields, "wsfed_pending")
+	pending := setCookie(fields, "wsfed_caep_go_pending")
 	made, err := stubidp.SignedAssertion(&stubidp.AssertionOptions{NameID: user})
 	if err != nil {
 		return "", err
@@ -76,16 +76,16 @@ func signIn(a *App, user string) (string, error) {
 	}
 	form := url.Values{"wa": {"wsignin1.0"}, "wresult": {result}, "wctx": {parsed.Query().Get("wctx")}}
 	status, fields, body := a.Handle("POST", "/wsfed", map[string]string{
-		"content-type": "application/x-www-form-urlencoded", "cookie": "wsfed_pending=" + pending,
+		"content-type": "application/x-www-form-urlencoded", "cookie": "wsfed_caep_go_pending=" + pending,
 	}, []byte(form.Encode()))
 	if status != 303 {
 		return "", errors.New("reply answered " + strconv.Itoa(status) + ": " + string(body))
 	}
-	return setCookie(fields, "sid"), nil
+	return setCookie(fields, "wsfed_caep_go_sid"), nil
 }
 
 func liveOf(a *App, sid string) map[string]any {
-	_, _, body := a.Handle("GET", "/live-status", map[string]string{"cookie": "sid=" + sid}, nil)
+	_, _, body := a.Handle("GET", "/live-status", map[string]string{"cookie": "wsfed_caep_go_sid=" + sid}, nil)
 	var live map[string]any
 	_ = json.Unmarshal(body, &live)
 	return live
@@ -130,7 +130,7 @@ func TestConcurrencyManyUsersShareTheDemo(t *testing.T) {
 	if wrong != 0 {
 		t.Fatalf("%d /live-status answers were not the caller's own sign-in", wrong)
 	}
-	a.Handle("POST", "/logout", map[string]string{"cookie": "sid=" + sids[0]}, nil)
+	a.Handle("POST", "/logout", map[string]string{"cookie": "wsfed_caep_go_sid=" + sids[0]}, nil)
 	for g := 0; g < n; g++ {
 		if signedIn := liveOf(a, sids[g])["signedIn"] == true; signedIn != (g != 0) {
 			t.Fatalf("after user-0 signed out, user %d signedIn=%v", g, signedIn)
