@@ -77,7 +77,7 @@ func TestSignInCleanupAndLogout(t *testing.T) {
 	if params.Get("wa") != "wsignin1.0" {
 		t.Fatal(params)
 	}
-	pending := cookieValue(login, "wsfed_pending")
+	pending := cookieValue(login, "wsfed_caep_go_pending")
 	made, err := stubidp.SignedAssertion(nil)
 	if err != nil {
 		t.Fatal(err)
@@ -89,7 +89,7 @@ func TestSignInCleanupAndLogout(t *testing.T) {
 	form := url.Values{"wa": {"wsignin1.0"}, "wresult": {result}, "wctx": {params.Get("wctx")}}
 	req, _ := http.NewRequest("POST", base+"/wsfed", strings.NewReader(form.Encode()))
 	req.Header.Set("content-type", "application/x-www-form-urlencoded")
-	req.Header.Set("cookie", "wsfed_pending="+pending)
+	req.Header.Set("cookie", "wsfed_caep_go_pending="+pending)
 	reply, err := client.Do(req)
 	if err != nil {
 		t.Fatal(err)
@@ -99,9 +99,9 @@ func TestSignInCleanupAndLogout(t *testing.T) {
 	if reply.StatusCode != 303 {
 		t.Fatal(reply.StatusCode, string(msg))
 	}
-	sid := cookieValue(reply, "sid")
+	sid := cookieValue(reply, "wsfed_caep_go_sid")
 	statusReq, _ := http.NewRequest("GET", base+"/live-status", nil)
-	statusReq.Header.Set("cookie", "sid="+sid)
+	statusReq.Header.Set("cookie", "wsfed_caep_go_sid="+sid)
 	statusRes, err := client.Do(statusReq)
 	if err != nil {
 		t.Fatal(err)
@@ -125,7 +125,7 @@ func TestSignInCleanupAndLogout(t *testing.T) {
 		t.Fatal(string(statusBody))
 	}
 	homeReq, _ := http.NewRequest("GET", base+"/", nil)
-	homeReq.Header.Set("cookie", "sid="+sid)
+	homeReq.Header.Set("cookie", "wsfed_caep_go_sid="+sid)
 	home, err := client.Do(homeReq)
 	if err != nil {
 		t.Fatal(err)
@@ -136,7 +136,7 @@ func TestSignInCleanupAndLogout(t *testing.T) {
 		t.Fatal(string(page))
 	}
 	cleanReq, _ := http.NewRequest("GET", base+"/wsfed?wa=wsignoutcleanup1.0", nil)
-	cleanReq.Header.Set("cookie", "sid="+sid)
+	cleanReq.Header.Set("cookie", "wsfed_caep_go_sid="+sid)
 	cleanup, err := client.Do(cleanReq)
 	if err != nil {
 		t.Fatal(err)
@@ -147,7 +147,7 @@ func TestSignInCleanupAndLogout(t *testing.T) {
 		t.Fatal(cleanup.Header.Get("content-type"))
 	}
 	homeReq, _ = http.NewRequest("GET", base+"/", nil)
-	homeReq.Header.Set("cookie", "sid="+sid)
+	homeReq.Header.Set("cookie", "wsfed_caep_go_sid="+sid)
 	home, _ = client.Do(homeReq)
 	page, _ = io.ReadAll(home.Body)
 	home.Body.Close()
@@ -194,8 +194,8 @@ func TestLiveStatusRecordsEventsAndSessionRevokedEndsThePersonsSession(t *testin
 		if field.Name == "location" {
 			location = field.Value
 		}
-		if field.Name == "set-cookie" && strings.HasPrefix(field.Value, "wsfed_pending=") {
-			pending = strings.TrimPrefix(strings.Split(field.Value, ";")[0], "wsfed_pending=")
+		if field.Name == "set-cookie" && strings.HasPrefix(field.Value, "wsfed_caep_go_pending=") {
+			pending = strings.TrimPrefix(strings.Split(field.Value, ";")[0], "wsfed_caep_go_pending=")
 		}
 	}
 	parsed, _ := url.Parse(location)
@@ -208,18 +208,18 @@ func TestLiveStatusRecordsEventsAndSessionRevokedEndsThePersonsSession(t *testin
 		t.Fatal(err)
 	}
 	form := url.Values{"wa": {"wsignin1.0"}, "wresult": {result}, "wctx": {parsed.Query().Get("wctx")}}
-	status, fields, msg := app.Handle("POST", "/wsfed", map[string]string{"cookie": "wsfed_pending=" + pending}, []byte(form.Encode()))
+	status, fields, msg := app.Handle("POST", "/wsfed", map[string]string{"cookie": "wsfed_caep_go_pending=" + pending}, []byte(form.Encode()))
 	if status != 303 {
 		t.Fatal(status, string(msg))
 	}
 	var sid string
 	for _, field := range fields {
-		if field.Name == "set-cookie" && strings.HasPrefix(field.Value, "sid=") {
-			sid = strings.TrimPrefix(strings.Split(field.Value, ";")[0], "sid=")
+		if field.Name == "set-cookie" && strings.HasPrefix(field.Value, "wsfed_caep_go_sid=") {
+			sid = strings.TrimPrefix(strings.Split(field.Value, ";")[0], "wsfed_caep_go_sid=")
 		}
 	}
 	live := func() map[string]any {
-		_, _, body := app.Handle("GET", "/live-status", map[string]string{"cookie": "sid=" + sid}, nil)
+		_, _, body := app.Handle("GET", "/live-status", map[string]string{"cookie": "wsfed_caep_go_sid=" + sid}, nil)
 		var out map[string]any
 		if err := json.Unmarshal(body, &out); err != nil {
 			t.Fatal(err)
@@ -279,8 +279,8 @@ func TestProtectedPagesNeedASignInAndADecision(t *testing.T) {
 		if field.Name == "location" {
 			location = field.Value
 		}
-		if field.Name == "set-cookie" && strings.HasPrefix(field.Value, "wsfed_pending=") {
-			pending = strings.TrimPrefix(strings.Split(field.Value, ";")[0], "wsfed_pending=")
+		if field.Name == "set-cookie" && strings.HasPrefix(field.Value, "wsfed_caep_go_pending=") {
+			pending = strings.TrimPrefix(strings.Split(field.Value, ";")[0], "wsfed_caep_go_pending=")
 		}
 	}
 	parsed, _ := url.Parse(location)
@@ -293,25 +293,25 @@ func TestProtectedPagesNeedASignInAndADecision(t *testing.T) {
 		t.Fatal(err)
 	}
 	form := url.Values{"wa": {"wsignin1.0"}, "wresult": {result}, "wctx": {parsed.Query().Get("wctx")}}
-	status, fields, msg := app.Handle("POST", "/wsfed", map[string]string{"cookie": "wsfed_pending=" + pending}, []byte(form.Encode()))
+	status, fields, msg := app.Handle("POST", "/wsfed", map[string]string{"cookie": "wsfed_caep_go_pending=" + pending}, []byte(form.Encode()))
 	if status != 303 {
 		t.Fatal(status, string(msg))
 	}
 	var sid string
 	for _, field := range fields {
-		if field.Name == "set-cookie" && strings.HasPrefix(field.Value, "sid=") {
-			sid = strings.TrimPrefix(strings.Split(field.Value, ";")[0], "sid=")
+		if field.Name == "set-cookie" && strings.HasPrefix(field.Value, "wsfed_caep_go_sid=") {
+			sid = strings.TrimPrefix(strings.Split(field.Value, ";")[0], "wsfed_caep_go_sid=")
 		}
 	}
-	_, _, home := app.Handle("GET", "/", map[string]string{"cookie": "sid=" + sid}, nil)
+	_, _, home := app.Handle("GET", "/", map[string]string{"cookie": "wsfed_caep_go_sid=" + sid}, nil)
 	if !strings.Contains(string(home), "alice-1234") {
 		t.Fatal(string(home))
 	}
-	status, _, body = app.Handle("GET", "/orders/42", map[string]string{"cookie": "sid=" + sid}, nil)
+	status, _, body = app.Handle("GET", "/orders/42", map[string]string{"cookie": "wsfed_caep_go_sid=" + sid}, nil)
 	if status != 403 || !strings.Contains(string(body), "No decision") {
 		t.Fatal(status, string(body))
 	}
-	status, _, body = app.Handle("GET", "/attribute-protected", map[string]string{"cookie": "sid=" + sid}, nil)
+	status, _, body = app.Handle("GET", "/attribute-protected", map[string]string{"cookie": "wsfed_caep_go_sid=" + sid}, nil)
 	if status != 403 || !strings.Contains(string(body), "No decision") {
 		t.Fatal(status, string(body))
 	}

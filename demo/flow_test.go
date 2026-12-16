@@ -228,7 +228,7 @@ func numberOf(value any) float64 {
 func demoCall(app *App, method, target, sid string) (int, string, http.Header) {
 	headers := map[string]string{}
 	if sid != "" {
-		headers["cookie"] = "sid=" + sign(app.secret, sid)
+		headers["cookie"] = "wsfed_caep_go_sid=" + sign(app.secret, sid)
 	}
 	status, fields, payload := app.Handle(method, target, headers, nil)
 	out := http.Header{}

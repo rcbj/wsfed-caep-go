@@ -87,3 +87,18 @@ print("ok")
 		t.Fatal(string(out))
 	}
 }
+
+// TestConfigureTransactionIdentifiers runs the install script's
+// Iya-Transaction-ID tests against a stubbed HTTP layer: a marked /admin-api
+// call carries a fresh identifier made with the calling token, an unmarked one
+// carries none, and with no index or a refused create the call goes without it.
+func TestConfigureTransactionIdentifiers(t *testing.T) {
+	script := filepath.Join("..", "scripts", "test_configure_transactions.py")
+	out, err := exec.Command("python3", script).CombinedOutput()
+	if err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	if !strings.Contains(string(out), "OK") {
+		t.Fatalf("no OK in\n%s", out)
+	}
+}

@@ -269,7 +269,7 @@ func (a *App) pending(value string, age int) string {
 	if secure == "" {
 		secure = "; Secure"
 	}
-	return fmt.Sprintf("wsfed_pending=%s; Path=%s; HttpOnly; SameSite=None%s; Max-Age=%d", value, a.replyPath, secure, age)
+	return fmt.Sprintf("wsfed_caep_go_pending=%s; Path=%s; HttpOnly; SameSite=None%s; Max-Age=%d", value, a.replyPath, secure, age)
 }
 
 // Handle one request. Headers are lower-case names.
@@ -280,7 +280,7 @@ func (a *App) Handle(method, target string, headers map[string]string, body []by
 		path = parsed.Path
 	}
 	jar := cookies(headers["cookie"])
-	sid := unsign(a.secret, jar["sid"])
+	sid := unsign(a.secret, jar["wsfed_caep_go_sid"])
 	method = strings.ToUpper(method)
 	if path == "/healthz" && method == "GET" {
 		return 200, []header{{"content-type", "text/plain"}}, []byte("ok")
@@ -302,10 +302,10 @@ func (a *App) Handle(method, target string, headers map[string]string, body []by
 				receiver.Untrack(sid)
 			}
 		}
-		return 200, []header{{"content-type", "image/gif"}, {"set-cookie", "sid=; Path=/; HttpOnly; Max-Age=0" + a.secure}}, gifBytes
+		return 200, []header{{"content-type", "image/gif"}, {"set-cookie", "wsfed_caep_go_sid=; Path=/; HttpOnly; Max-Age=0" + a.secure}}, gifBytes
 	}
 	if path == a.replyPath && method == "POST" {
-		pending := unsign(a.secret, jar["wsfed_pending"])
+		pending := unsign(a.secret, jar["wsfed_caep_go_pending"])
 		var ids []string
 		if pending != "" {
 			ids = []string{pending}
@@ -326,7 +326,7 @@ func (a *App) Handle(method, target string, headers map[string]string, body []by
 		return 303, []header{
 			{"location", next},
 			{"set-cookie", a.pending("", 0)},
-			{"set-cookie", fmt.Sprintf("sid=%s; Path=/; HttpOnly; SameSite=Lax%s; Max-Age=%d", sign(a.secret, sessionID), a.secure, int(time.Until(expires).Seconds()))},
+			{"set-cookie", fmt.Sprintf("wsfed_caep_go_sid=%s; Path=/; HttpOnly; SameSite=Lax%s; Max-Age=%d", sign(a.secret, sessionID), a.secure, int(time.Until(expires).Seconds()))},
 		}, nil
 	}
 	if path == "/logout" && method == "POST" {
@@ -345,7 +345,7 @@ func (a *App) Handle(method, target string, headers map[string]string, body []by
 		if err != nil {
 			return 500, []header{{"content-type", "text/plain"}}, []byte(err.Error())
 		}
-		return 303, []header{{"location", location}, {"set-cookie", "sid=; Path=/; HttpOnly; Max-Age=0" + a.secure}}, nil
+		return 303, []header{{"location", location}, {"set-cookie", "wsfed_caep_go_sid=; Path=/; HttpOnly; Max-Age=0" + a.secure}}, nil
 	}
 	if path == "/FederationMetadata/2007-06/FederationMetadata.xml" && method == "GET" {
 		return 200, []header{{"content-type", "application/samlmetadata+xml"}}, []byte(a.RP.Metadata())
