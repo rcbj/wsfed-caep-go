@@ -227,7 +227,8 @@ func (r *SignalsReceiver) EventsRequested() []string {
 	return append([]string{}, r.eventsRequested...)
 }
 
-// IsTracked reports a session that is tracked and not past its expiry.
+// IsTracked reports a session that is tracked, not past its expiry, and
+// within the index's idle timeout and absolute lifetime (SetLifetimes).
 func (r *SignalsReceiver) IsTracked(localID string) bool {
 	if r == nil {
 		return false
