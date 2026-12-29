@@ -15,6 +15,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"sort"
 	"strings"
 	"sync"
 	"testing"
@@ -461,4 +462,47 @@ func TestRefusesATransmitterWithoutPollDelivery(t *testing.T) {
 	}
 	err = receiver.Start()
 	rejects(t, err, "ssf", "")
+}
+
+// Only session-revoked is narrowed to the provider session a complex
+// subject names; an account-wide event with the same subject ends every
+// session of the person.
+func TestAccountEventsEndEverySession(t *testing.T) {
+	cases := []struct {
+		event string
+		want  string
+	}{
+		{wsfed.Event["session_revoked"], "L-a1"},
+		{wsfed.Event["account_disabled"], "L-a1,L-a2"},
+		{wsfed.Event["credential_compromise"], "L-a1,L-a2"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.event[strings.LastIndex(tc.event, "/")+1:], func(t *testing.T) {
+			stub := newStub(t)
+			var ended []string
+			receiver, err := wsfed.NewSignalsReceiver(stub.server.URL, func(ids []string, _ *wsfed.SignalEvent) error {
+				ended = append(ended, ids...)
+				return nil
+			}, &wsfed.ReceiverOptions{PollIntervalMs: 60000, Log: &memLog{}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := receiver.Start(); err != nil {
+				t.Fatal(err)
+			}
+			receiver.Stop()
+			receiver.Track("L-a1", loginOf("alice", "IDP-A1"), nil)
+			receiver.Track("L-a2", loginOf("alice", "IDP-A2"), nil)
+			receiver.Track("L-b1", loginOf("bob", "IDP-B1"), nil)
+			subject := map[string]any{"format": "complex", "user": map[string]any{"format": "iss_sub", "iss": stub.server.URL, "sub": "urn:uuid:alice"}, "session": map[string]any{"format": "opaque", "id": "IDP-A1"}}
+			stub.put(tc.event, subject, map[string]any{"credential_type": "password"}, nil, "", "")
+			if _, err := receiver.PollOnce(); err != nil {
+				t.Fatal(err)
+			}
+			sort.Strings(ended)
+			if strings.Join(ended, ",") != tc.want {
+				t.Fatalf("ended %v, want %s", ended, tc.want)
+			}
+		})
+	}
 }
