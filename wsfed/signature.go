@@ -5,7 +5,6 @@ package wsfed
 
 import (
 	"crypto"
-	"crypto/rand"
 	"crypto/rsa"
 	"crypto/sha256"
 	"crypto/sha512"
@@ -298,6 +297,34 @@ func verifySigned(el *etree.Element, certs []*x509.Certificate, what string) (st
 	if len(certs) == 0 {
 		return "", fail("signature", "no signing certificate is known for the identity provider, so "+what+" cannot be verified")
 	}
+	// goxmldsig takes no InclusiveNamespaces PrefixList on SignedInfo's
+	// CanonicalizationMethod, so a signature that lists one is verified by
+	// this library's own code (xmlprovider.go).
+	if xmlProviderOf(sigAlg) == joseStandard && prefixesOf(mustChild(signedInfo, "CanonicalizationMethod")) == "" {
+		// goxmldsig (xmlprovider.go) verifies the RSA methods; what it
+		// verified is what is returned.
+		listsC14N := false
+		for _, transform := range transformEls {
+			alg, _ := attr(transform, "Algorithm")
+			listsC14N = listsC14N || alg != enveloped
+		}
+		reason := "the signature does not verify"
+		for _, cert := range certs {
+			if !xmlSignatureKeyFits(sigAlg, cert) {
+				reason = "the certificate's key cannot make " + sigAlg + " signatures"
+				continue
+			}
+			verified, err := xmlVerifyStandard(el, sigEl, cert, "ID", listsC14N)
+			if err == nil {
+				doc := etree.NewDocument()
+				doc.SetRoot(verified)
+				return doc.WriteToString()
+			}
+			reason = "the signature does not verify"
+		}
+		return "", fail("signature", what+"'s signature does not verify against the identity provider's certificate: "+reason)
+	}
+	// The iya methods (ECDSA, ML-DSA, SLH-DSA): this library's own check.
 	refC14N, _, err := referenceC14N(el, sigEl, transformEls)
 	if err != nil {
 		return "", err
@@ -369,33 +396,24 @@ func SignEnveloped(xml, elementID string, key *rsa.PrivateKey, certPEM string) (
 	if target == nil {
 		return "", fail("signature", "no element ID "+elementID)
 	}
-	refC14N, err := canonicalize(target, excC14N, "")
+	der, err := base64.StdEncoding.DecodeString(pemBody(certPEM))
 	if err != nil {
-		return "", err
+		return "", failCause("signature", "the signing certificate cannot be read", err)
 	}
-	sum := sha256.Sum256(refC14N)
-	digest := base64.StdEncoding.EncodeToString(sum[:])
-	sig := signatureElement(elementID, certPEM, digest)
+	cert, err := x509.ParseCertificate(der)
+	if err != nil {
+		return "", failCause("signature", "the signing certificate cannot be read", err)
+	}
+	// goxmldsig makes the signature (xmlprovider.go).
+	sig, err := xmlSignStandard(target, key, cert)
+	if err != nil {
+		return "", failCause("signature", "the signature could not be produced", err)
+	}
 	issuer, err := child(target, NSSaml, "Issuer")
 	if err != nil {
 		return "", err
 	}
 	insertAfter(target, issuer, sig)
-	signedInfo, err := child(sig, NSDS, "SignedInfo")
-	if err != nil || signedInfo == nil {
-		return "", fail("signature", "SignedInfo was not built")
-	}
-	info, err := canonicalize(signedInfo, excC14N, "")
-	if err != nil {
-		return "", err
-	}
-	hashed := sha256.Sum256(info)
-	raw, err := rsa.SignPKCS1v15(rand.Reader, key, crypto.SHA256, hashed[:])
-	if err != nil {
-		return "", failCause("signature", "the signature could not be produced", err)
-	}
-	value, _ := child(sig, NSDS, "SignatureValue")
-	value.SetText(base64.StdEncoding.EncodeToString(raw))
 	return writeDoc(doc)
 }
 
@@ -415,45 +433,4 @@ func insertAfter(parent, after, child *etree.Element) {
 		}
 	}
 	parent.AddChild(child)
-}
-
-func signatureElement(elementID, certPEM, digest string) *etree.Element {
-	sig := etree.NewElement("Signature")
-	sig.Space = "ds"
-	sig.CreateAttr("xmlns:ds", NSDS)
-	info := sig.CreateElement("SignedInfo")
-	info.Space = "ds"
-	c14n := info.CreateElement("CanonicalizationMethod")
-	c14n.Space = "ds"
-	c14n.CreateAttr("Algorithm", excC14N)
-	method := info.CreateElement("SignatureMethod")
-	method.Space = "ds"
-	method.CreateAttr("Algorithm", RSASHA256)
-	ref := info.CreateElement("Reference")
-	ref.Space = "ds"
-	ref.CreateAttr("URI", "#"+elementID)
-	transforms := ref.CreateElement("Transforms")
-	transforms.Space = "ds"
-	t1 := transforms.CreateElement("Transform")
-	t1.Space = "ds"
-	t1.CreateAttr("Algorithm", enveloped)
-	t2 := transforms.CreateElement("Transform")
-	t2.Space = "ds"
-	t2.CreateAttr("Algorithm", excC14N)
-	dm := ref.CreateElement("DigestMethod")
-	dm.Space = "ds"
-	dm.CreateAttr("Algorithm", "http://www.w3.org/2001/04/xmlenc#sha256")
-	dv := ref.CreateElement("DigestValue")
-	dv.Space = "ds"
-	dv.SetText(digest)
-	ki := sig.CreateElement("KeyInfo")
-	ki.Space = "ds"
-	data := ki.CreateElement("X509Data")
-	data.Space = "ds"
-	encoded := data.CreateElement("X509Certificate")
-	encoded.Space = "ds"
-	encoded.SetText(pemBody(certPEM))
-	sv := sig.CreateElement("SignatureValue")
-	sv.Space = "ds"
-	return sig
 }
