@@ -4,7 +4,6 @@
 package wsfed
 
 import (
-	"encoding/base64"
 	"encoding/json"
 	"regexp"
 	"strings"
@@ -66,7 +65,7 @@ func b64url(value, what string) ([]byte, error) {
 	}
 	// Strict: unused trailing bits must be zero, so one token has one
 	// encoding.
-	out, err := base64.RawURLEncoding.Strict().DecodeString(value)
+	out, err := joseDecode(value)
 	if err != nil {
 		return nil, failCause("signature", "the SET's "+what+" is not base64url", err)
 	}
@@ -74,9 +73,9 @@ func b64url(value, what string) ([]byte, error) {
 }
 
 // keyFor reads a transmitter's public JWK for the provider of its algorithm
-// (jwsProviders): jwx imports the standard keys (RSA, EC on P-256/384/521 and
-// secp256k1, OKP Ed25519, AKP ML-DSA); an OKP Ed448 key and an AKP SLH-DSA
-// or composite key are read here, for the iya verifier.
+// (jwsProviders): jwx imports the standard keys (RSA, EC on P-256/384/521,
+// OKP Ed25519, AKP ML-DSA); an EC secp256k1 key, an OKP Ed448 key and an AKP
+// SLH-DSA or composite key are read here, for the iya verifier.
 func keyFor(jwk map[string]any) (any, error) {
 	kty := stringOf(jwk["kty"])
 	crv := stringOf(jwk["crv"])
@@ -94,6 +93,12 @@ func keyFor(jwk map[string]any) (any, error) {
 			return nil, err
 		}
 		key, err := ed448FromX(raw)
+		if err != nil {
+			return nil, cannot(err.Error(), err)
+		}
+		return key, nil
+	case kty == "EC" && crv == "secp256k1":
+		key, err := joseSecp256k1Key(jwk)
 		if err != nil {
 			return nil, cannot(err.Error(), err)
 		}
