@@ -3,7 +3,10 @@
 
 package wsfed
 
-import "fmt"
+import (
+	"fmt"
+	"time"
+)
 
 // Redaction: the configuration holds the decryption key, the Shared Signals
 // client key and the PEP section; fmt prints it, and the relying party that
@@ -39,3 +42,18 @@ func (c *MemoryReplayCache) String() string { return "wsfed.MemoryReplayCache{" 
 func (c *MemoryReplayCache) GoString() string { return c.String() }
 
 func (c *MemoryReplayCache) Format(f fmt.State, _ rune) { _, _ = f.Write([]byte(c.String())) }
+
+// String, GoString and Format print a Session with its identifiers
+// redacted; only the expiry is shown.
+func (r Session) String() string {
+	expires := "none"
+	if r.ExpiresAt != nil {
+		expires = r.ExpiresAt.UTC().Format(time.RFC3339)
+	}
+	return "wsfed.Session{LocalID:" + redacted + " Person:" + redacted +
+		" Email:" + redacted + " IdPSession:" + redacted + " ExpiresAt:" + expires + "}"
+}
+
+func (r Session) GoString() string { return r.String() }
+
+func (r Session) Format(f fmt.State, _ rune) { _, _ = f.Write([]byte(r.String())) }
