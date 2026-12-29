@@ -297,7 +297,10 @@ func verifySigned(el *etree.Element, certs []*x509.Certificate, what string) (st
 	if len(certs) == 0 {
 		return "", fail("signature", "no signing certificate is known for the identity provider, so "+what+" cannot be verified")
 	}
-	if xmlProviderOf(sigAlg) == joseStandard {
+	// goxmldsig takes no InclusiveNamespaces PrefixList on SignedInfo's
+	// CanonicalizationMethod, so a signature that lists one is verified by
+	// this library's own code (xmlprovider.go).
+	if xmlProviderOf(sigAlg) == joseStandard && prefixesOf(mustChild(signedInfo, "CanonicalizationMethod")) == "" {
 		// goxmldsig (xmlprovider.go) verifies the RSA methods; what it
 		// verified is what is returned.
 		listsC14N := false
