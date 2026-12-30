@@ -307,3 +307,32 @@ func TestRemoveDeletesARecordThatDoesNotOpen(t *testing.T) {
 		t.Fatalf("left %d records and %d/%d/%d lookup keys", len(index.sessions), len(index.byPerson), len(index.byEmail), len(index.byIdP))
 	}
 }
+
+// A SET ends only sessions created by min(iat, arrival) + 60 s; a session
+// whose creation time is unknown counts as created before.
+func TestRevocationCutoffKeepsLaterSessions(t *testing.T) {
+	now := time.Now().UTC().Truncate(time.Second)
+	iat := now.Add(-time.Hour)
+	if got := revocationCutoff(float64(iat.Unix()), now); !got.Equal(iat.Add(60 * time.Second)) {
+		t.Fatalf("cutoff %v, want iat + 60 s", got)
+	}
+	if got := revocationCutoff(float64(now.Add(time.Hour).Unix()), now); !got.Equal(now.Add(60 * time.Second)) {
+		t.Fatalf("cutoff %v, want arrival + 60 s for a future iat", got)
+	}
+	if got := revocationCutoff(nil, now); !got.Equal(now.Add(60 * time.Second)) {
+		t.Fatalf("cutoff %v, want arrival + 60 s with no iat", got)
+	}
+	index := NewMemorySessionIndex(0)
+	for id, at := range map[string]time.Time{
+		"L-30": iat.Add(30 * time.Second), "L-120": iat.Add(120 * time.Second), "L-unknown": {},
+	} {
+		index.Add(Session{LocalID: id, Person: "alice"})
+		index.mu.Lock()
+		index.sessions[index.seal.slot("local\x00"+id)].createdAt = at
+		index.mu.Unlock()
+	}
+	got := index.createdBy([]string{"L-30", "L-120", "L-unknown"}, revocationCutoff(float64(iat.Unix()), now))
+	if strings.Join(got, ",") != "L-30,L-unknown" {
+		t.Fatalf("ended %v, want L-30,L-unknown", got)
+	}
+}
