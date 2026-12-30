@@ -514,8 +514,8 @@ func TestAccountEventsEndEverySession(t *testing.T) {
 }
 
 // An account-wide event that names only a provider session ends every
-// session of the person filed under it; one whose sessions have no owner
-// ends only those; session-revoked ends only the one session.
+// session of the person filed under it, plus the provider session's own;
+// session-revoked ends only the one session.
 func TestSessionOnlySubjectFindsTheOwner(t *testing.T) {
 	cases := []struct {
 		name, event, sid, want string
@@ -523,6 +523,7 @@ func TestSessionOnlySubjectFindsTheOwner(t *testing.T) {
 		{"account-disabled", wsfed.Event["account_disabled"], "IDP-A1", "L-a1,L-a2"},
 		{"no-owner", wsfed.Event["account_disabled"], "IDP-N", "L-n1,L-n2"},
 		{"session-revoked", wsfed.Event["session_revoked"], "IDP-A1", "L-a1"},
+		{"mixed", wsfed.Event["account_disabled"], "IDP-X", "L-c1,L-c2,L-x1"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -542,7 +543,11 @@ func TestSessionOnlySubjectFindsTheOwner(t *testing.T) {
 			receiver.Track("L-a1", loginOf("alice", "IDP-A1"), nil)
 			receiver.Track("L-a2", loginOf("alice", "IDP-A2"), nil)
 			receiver.Track("L-b1", loginOf("bob", "IDP-B1"), nil)
-			for id, sid := range map[string]string{"L-n1": "IDP-N", "L-n2": "IDP-N", "L-n3": "IDP-M"} {
+			// One owned and one owner-less session under one sid: the
+			// owner's every session ends, and the owner-less one too.
+			receiver.Track("L-c1", loginOf("carol", "IDP-X"), nil)
+			receiver.Track("L-c2", loginOf("carol", "IDP-C2"), nil)
+			for id, sid := range map[string]string{"L-n1": "IDP-N", "L-n2": "IDP-N", "L-n3": "IDP-M", "L-x1": "IDP-X"} {
 				sid := sid
 				receiver.Track(id, &wsfed.Login{SessionIndex: &sid}, nil)
 			}
@@ -640,5 +645,40 @@ func TestRemovalsComeBeforeTheCallback(t *testing.T) {
 				t.Fatal("the SET was not acknowledged")
 			}
 		})
+	}
+}
+
+// When an event's sessions were all created after it, nothing is ended:
+// onEndSessions is not called and the event is not marked ended.
+func TestNothingEndedCallsNoCallback(t *testing.T) {
+	stub := newStub(t)
+	calls := 0
+	receiver, err := wsfed.NewSignalsReceiver(stub.server.URL, func(ids []string, _ *wsfed.SignalEvent) error {
+		calls++
+		return nil
+	}, &wsfed.ReceiverOptions{PollIntervalMs: 60000, Log: &memLog{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var seen []*wsfed.SignalEvent
+	receiver.On("*", func(event *wsfed.SignalEvent) error {
+		seen = append(seen, event)
+		return nil
+	})
+	if err := receiver.Start(); err != nil {
+		t.Fatal(err)
+	}
+	receiver.Stop()
+	receiver.Track("L-new", loginOf("alice", "IDP-new"), nil)
+	subject := map[string]any{"format": "iss_sub", "iss": stub.server.URL, "sub": "urn:uuid:alice"}
+	stub.put(wsfed.Event["account_disabled"], subject, map[string]any{"set_iat": time.Now().Add(-10 * time.Minute).Unix()}, nil, "", "")
+	if _, err := receiver.PollOnce(); err != nil {
+		t.Fatal(err)
+	}
+	if calls != 0 || len(seen) != 1 || seen[0].Ended || len(seen[0].Sessions) != 0 {
+		t.Fatalf("calls %d, seen %d", calls, len(seen))
+	}
+	if !receiver.IsTracked("L-new") {
+		t.Fatal("a session created after the event was removed")
 	}
 }

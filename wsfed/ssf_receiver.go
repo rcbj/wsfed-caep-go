@@ -280,14 +280,15 @@ func (r *SignalsReceiver) forget(localID string) {
 }
 
 // forgetCreatedBy is forget for a session created at or before cutoff
-// only (the zero time: any). It says false when the session held was
-// created after cutoff and was kept.
+// only (the zero time: any). It says whether a session held was removed:
+// false when none was held, or the one held was created after cutoff.
 func (r *SignalsReceiver) forgetCreatedBy(localID string, cutoff time.Time) bool {
-	session, ok, later := r.index.TakeCreatedBy(localID, cutoff)
-	if later {
+	session, opened, held, later := r.index.takeCreatedBy(localID, cutoff)
+	if !held || later {
 		return false
 	}
-	if !ok {
+	if !opened {
+		// Removed, though it did not open: no subject to update.
 		return true
 	}
 	// The check for the person's other sessions and the Remove Subject are
@@ -1003,6 +1004,8 @@ func (r *SignalsReceiver) handle(jti, token string) error {
 			sessions = ended
 			event.Sessions = ended
 			event.Ended = len(ended) > 0
+		}
+		if ends && event.Ended {
 			func() {
 				defer func() {
 					if recovered := recover(); recovered != nil {
@@ -1047,12 +1050,9 @@ func (r *SignalsReceiver) sessionsFor(eventType string, subject map[string]strin
 	}
 	if subject["idp_session"] != "" && subject["person"] == "" && subject["email"] == "" {
 		// An account-wide event that names only a provider session ends
-		// every session of the people whose sessions are filed under it;
-		// only when none has an owner, the provider session's own.
+		// every session of the people whose sessions are filed under it,
+		// plus the provider session's own (those with no owner).
 		persons, emails := r.index.ownersOfIdPSession(subject["idp_session"])
-		if len(persons) == 0 && len(emails) == 0 {
-			return r.index.ByIdPSession(subject["idp_session"])
-		}
 		seen := map[string]bool{}
 		var out []string
 		add := func(ids []string) {
@@ -1069,6 +1069,7 @@ func (r *SignalsReceiver) sessionsFor(eventType string, subject map[string]strin
 		for _, email := range emails {
 			add(r.index.ByEmail(email))
 		}
+		add(r.index.ByIdPSession(subject["idp_session"]))
 		return out
 	}
 	if subject["person"] != "" {

@@ -357,18 +357,22 @@ func TestTakeCreatedByIsOneStep(t *testing.T) {
 	index := NewMemorySessionIndex(0)
 	cutoff := time.Now().UTC()
 	set := func(id string, at time.Time) {
-		index.Add(Session{LocalID: id, Person: "alice"})
-		index.mu.Lock()
-		index.sessions[index.seal.slot("local\x00"+id)].createdAt = at
-		index.mu.Unlock()
+		index.addAt(Session{LocalID: id, Person: "alice"}, at)
 	}
 	set("early", cutoff.Add(-time.Minute))
 	set("late", cutoff.Add(time.Minute))
-	if _, ok, later := index.TakeCreatedBy("early", cutoff); !ok || later {
+	if _, held, later := index.TakeCreatedBy("early", cutoff); !held || later {
 		t.Fatal("an earlier session was not taken")
 	}
-	if _, ok, later := index.TakeCreatedBy("late", cutoff); ok || !later || !index.Contains("late") {
+	if _, held, later := index.TakeCreatedBy("late", cutoff); !held || !later || !index.Contains("late") {
 		t.Fatal("a later session was taken")
+	}
+	if _, held, later := index.TakeCreatedBy("never", cutoff); held || later {
+		t.Fatal("a session that is not held was reported held")
+	}
+	r := &SignalsReceiver{index: index}
+	if r.forgetCreatedBy("never", time.Time{}) {
+		t.Fatal("a session that is not held was reported removed")
 	}
 	// Concurrently: a session re-tracked with a later creation time while
 	// it is being taken is never taken as the later one.
@@ -387,7 +391,7 @@ func TestTakeCreatedByIsOneStep(t *testing.T) {
 			value, held := index.sessions[index.seal.slot("local\x00x")]
 			lateBefore := held && value.createdAt.After(cutoff)
 			index.mu.Unlock()
-			if _, ok, _ := index.TakeCreatedBy("x", cutoff); ok && lateBefore {
+			if _, held, later := index.TakeCreatedBy("x", cutoff); held && !later && lateBefore {
 				takenLate.Store(true)
 			}
 		}()
