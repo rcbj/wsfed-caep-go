@@ -10,6 +10,8 @@ import (
 	"fmt"
 	"runtime"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -334,5 +336,65 @@ func TestRevocationCutoffKeepsLaterSessions(t *testing.T) {
 	got := index.createdBy([]string{"L-30", "L-120", "L-unknown"}, revocationCutoff(float64(iat.Unix()), now))
 	if strings.Join(got, ",") != "L-30,L-unknown" {
 		t.Fatalf("ended %v, want L-30,L-unknown", got)
+	}
+}
+
+// An iat out of range (1e19) is not used, and cannot wrap: the cut-off is
+// the arrival plus the skew.
+func TestRevocationCutoffIgnoresAnOutOfRangeIat(t *testing.T) {
+	now := time.Now().UTC().Truncate(time.Second)
+	if got := revocationCutoff(1e19, now); !got.Equal(now.Add(60 * time.Second)) {
+		t.Fatalf("cutoff %v for iat 1e19, want arrival + 60 s", got)
+	}
+	if got := revocationCutoff(-1e19, now); !got.Equal(now.Add(60 * time.Second)) {
+		t.Fatalf("cutoff %v for iat -1e19, want arrival + 60 s", got)
+	}
+}
+
+// TakeCreatedBy takes a session created by the cut-off and refuses one
+// created after it, checking and removing in one step.
+func TestTakeCreatedByIsOneStep(t *testing.T) {
+	index := NewMemorySessionIndex(0)
+	cutoff := time.Now().UTC()
+	set := func(id string, at time.Time) {
+		index.Add(Session{LocalID: id, Person: "alice"})
+		index.mu.Lock()
+		index.sessions[index.seal.slot("local\x00"+id)].createdAt = at
+		index.mu.Unlock()
+	}
+	set("early", cutoff.Add(-time.Minute))
+	set("late", cutoff.Add(time.Minute))
+	if _, ok, later := index.TakeCreatedBy("early", cutoff); !ok || later {
+		t.Fatal("an earlier session was not taken")
+	}
+	if _, ok, later := index.TakeCreatedBy("late", cutoff); ok || !later || !index.Contains("late") {
+		t.Fatal("a later session was taken")
+	}
+	// Concurrently: a session re-tracked with a later creation time while
+	// it is being taken is never taken as the later one.
+	for i := 0; i < 200; i++ {
+		set("x", cutoff.Add(-time.Minute))
+		var wg sync.WaitGroup
+		var takenLate atomic.Bool
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			set("x", cutoff.Add(time.Minute))
+		}()
+		go func() {
+			defer wg.Done()
+			index.mu.Lock()
+			value, held := index.sessions[index.seal.slot("local\x00x")]
+			lateBefore := held && value.createdAt.After(cutoff)
+			index.mu.Unlock()
+			if _, ok, _ := index.TakeCreatedBy("x", cutoff); ok && lateBefore {
+				takenLate.Store(true)
+			}
+		}()
+		wg.Wait()
+		if takenLate.Load() {
+			t.Fatal("a session created after the cut-off was taken")
+		}
+		index.Take("x")
 	}
 }

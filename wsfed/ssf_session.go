@@ -343,20 +343,34 @@ func (s *MemorySessionIndex) Contains(localID string) bool {
 // Take removes localID and returns the session. The second result is false
 // when it was not tracked.
 func (s *MemorySessionIndex) Take(localID string) (Session, bool) {
+	session, ok, _ := s.TakeCreatedBy(localID, time.Time{})
+	return session, ok
+}
+
+// TakeCreatedBy is Take for a session created at or before cutoff only
+// (the zero time: whenever it was created). A session whose creation time
+// is not known counts as created before. The check and the removal are one
+// step under the index lock, so a session tracked again meanwhile with a
+// later creation time is never taken. later says the session is held and
+// was created after cutoff.
+func (s *MemorySessionIndex) TakeCreatedBy(localID string, cutoff time.Time) (session Session, ok bool, later bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	slot := s.seal.slot("local\x00" + localID)
-	value, ok := s.sessions[slot]
-	if !ok {
-		return Session{}, false
+	value, held := s.sessions[slot]
+	if !held {
+		return Session{}, false, false
+	}
+	if !cutoff.IsZero() && !value.createdAt.IsZero() && value.createdAt.After(cutoff) {
+		return Session{}, false, true
 	}
 	record, err := s.seal.open(slot, value.box)
 	s.dropLocked(slot)
 	if err != nil {
-		return Session{}, false
+		return Session{}, false, false
 	}
 	record.ExpiresAt = value.expiresAt
-	return *record, true
+	return *record, true, false
 }
 
 // findLocked opens the records filed under key, oldest first, dropping the

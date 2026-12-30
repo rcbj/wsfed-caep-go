@@ -276,9 +276,19 @@ func (r *SignalsReceiver) Track(localID string, login *Login, expiresAt *time.Ti
 func (r *SignalsReceiver) Untrack(localID string) { r.forget(localID) }
 
 func (r *SignalsReceiver) forget(localID string) {
-	session, ok := r.index.Take(localID)
+	r.forgetCreatedBy(localID, time.Time{})
+}
+
+// forgetCreatedBy is forget for a session created at or before cutoff
+// only (the zero time: any). It says false when the session held was
+// created after cutoff and was kept.
+func (r *SignalsReceiver) forgetCreatedBy(localID string, cutoff time.Time) bool {
+	session, ok, later := r.index.TakeCreatedBy(localID, cutoff)
+	if later {
+		return false
+	}
 	if !ok {
-		return
+		return true
 	}
 	// The check for the person's other sessions and the Remove Subject are
 	// one step under the person's lock, which Track's Add Subject takes
@@ -295,6 +305,7 @@ func (r *SignalsReceiver) forget(localID string) {
 	if len(others) == 0 {
 		r.subjectCall(false, session)
 	}
+	return true
 }
 
 type subjectLock struct {
@@ -981,9 +992,17 @@ func (r *SignalsReceiver) handle(jti, token string) error {
 			// The library's own removals come first, so a callback that
 			// fails or panics cannot leave a session the event ended. Either
 			// is logged, and the SET is still acknowledged.
+			// Each is taken only if it is still a session created by the
+			// cut-off, checked under the index lock as it is taken.
+			ended := make([]string, 0, len(sessions))
 			for _, localID := range sessions {
-				r.forget(localID)
+				if r.forgetCreatedBy(localID, cutoff) {
+					ended = append(ended, localID)
+				}
 			}
+			sessions = ended
+			event.Sessions = ended
+			event.Ended = len(ended) > 0
 			func() {
 				defer func() {
 					if recovered := recover(); recovered != nil {
@@ -1079,10 +1098,10 @@ func revocationCutoff(iat any, now time.Time) time.Time {
 	case int64:
 		at = float64(typed)
 	}
-	if at > 0 {
-		if byIat := time.Unix(int64(at), 0).UTC().Add(revocationSkew); byIat.Before(cutoff) {
-			cutoff = byIat
-		}
+	// The iat is used only when it is before the arrival, compared as a
+	// number before any conversion, so an iat out of range cannot wrap.
+	if at > 0 && at < float64(now.Unix()) {
+		cutoff = time.Unix(int64(at), 0).UTC().Add(revocationSkew)
 	}
 	return cutoff
 }
