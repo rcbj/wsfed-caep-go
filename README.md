@@ -68,6 +68,10 @@ default:
 
 What this library verifies, what it signs, and what it encrypts or decrypts is in [Signature and encryption algorithms](docs/algorithms.md).
 
+## State the library keeps
+
+The session index and the replay cache need no configuration and are protected by default: index records are sealed with AES-256-GCM under a random in-memory key, the index, its lookups and the replay cache are keyed by HMACs, never by an identifier, and `Contains` (so `IsTracked` and `DecideSession`) holds a session to an absolute lifetime of 30 days (the idle timeout is off by default), `SetLifetimes(idle, absolute)` on the index to change them or turn an idle timeout on. Keys print as `[redacted]`. `HardenProcess()` and `LockMemory()` are opt-in. Every default, and what does not apply and why: [docs/token-cache.md](docs/token-cache.md).
+
 ## Goroutine safety
 
 - **Share one `*wsfed.RelyingParty` across every request goroutine.** `Login`, `HandleReply`, `Metadata`, the sign-out helpers and `Decide` may run at once. A reply's assertion is accepted once, whichever goroutine delivers it first (the `MemoryReplayCache` records each assertion id under a lock).
@@ -85,7 +89,7 @@ docker build --target test .
 
 The suite runs in a container.
 
-`go test ./...` and `go test -tags iyapep ./...` (the test stage runs both; the embedded PEP's tests run with the tag and never skip) cover the stub IdP (a signed SAML assertion the library accepts), replay, metadata, the self-signed certificate, the SSF poll receiver, the setup script's signals behavior, the demo handler, and the `idpCa` trust chain (`wsfed/trust_chain_test.go`: the install script writes the whole four-certificate chain to the file `idpCa` names, and the library trusts that file, verifies the host name, and refuses a forged leaf in front of the real CA certificates). No live iya-sts.
+`go test ./...` and `go test -tags iyapep ./...` (the test stage runs both; the embedded PEP's tests run with the tag and never skip) cover the stub IdP (a signed SAML assertion the library accepts), replay, metadata, the self-signed certificate, the SSF poll receiver, the setup script's signals behavior, the demo handler, and the `idpCa` trust chain (`wsfed/trust_chain_test.go`: the install script writes the whole four-certificate chain to the file `idpCa` names, and the library trusts that file, verifies the host name, and refuses a forged leaf in front of the real CA certificates). No live iya-sts. Every interoperability vector is verified through the provider that the algorithm table names (jwx v4, goxmldsig and crewjam/saml's xmlenc for the standard rows, this library's code for the post-quantum and other rows those libraries do not support yet; [docs/algorithms.md](docs/algorithms.md)).
 
 `wsfed/concurrency_test.go` and `demo/concurrency_test.go` (`TestConcurrency…`) start goroutines together and repeat: sixteen users signing in at once, a reply consumed once, `RefreshMetadata` while requests are served, the replay cache and the session index under concurrent use, track and untrack of one person against a transmitter, a session-revoked for one user ending only theirs, poll against stop, eight demo users signing in and reading `/live-status` at once, the demo's App built once by concurrent first requests, and demo session expiry. The test stage runs the whole suite under `go test -race`, with and without `-tags iyapep`.
 

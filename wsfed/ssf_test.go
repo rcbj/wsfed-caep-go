@@ -15,9 +15,11 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"sort"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 )
 
 func b64urlTest(data []byte) string { return base64.RawURLEncoding.EncodeToString(data) }
@@ -158,6 +160,11 @@ func (s *ssfStub) put(eventType string, sub map[string]any, extra map[string]any
 		extra = map[string]any{}
 	}
 	extra["event_timestamp"] = 1
+	iat := any(time.Now().Unix())
+	if value, ok := extra["set_iat"]; ok {
+		iat = value
+		delete(extra, "set_iat")
+	}
 	if aud == "" {
 		aud = "my-app"
 	}
@@ -167,7 +174,7 @@ func (s *ssfStub) put(eventType string, sub map[string]any, extra map[string]any
 	if key == nil {
 		key = s.key
 	}
-	payload := map[string]any{"iss": iss, "aud": aud, "jti": jti, "iat": 1, "sub_id": sub, "events": map[string]any{eventType: extra}}
+	payload := map[string]any{"iss": iss, "aud": aud, "jti": jti, "iat": iat, "sub_id": sub, "events": map[string]any{eventType: extra}}
 	s.mu.Lock()
 	s.queue[jti] = signJWS(payload, key, nil)
 	s.mu.Unlock()
@@ -461,4 +468,217 @@ func TestRefusesATransmitterWithoutPollDelivery(t *testing.T) {
 	}
 	err = receiver.Start()
 	rejects(t, err, "ssf", "")
+}
+
+// Only session-revoked is narrowed to the provider session a complex
+// subject names; an account-wide event with the same subject ends every
+// session of the person.
+func TestAccountEventsEndEverySession(t *testing.T) {
+	cases := []struct {
+		event string
+		want  string
+	}{
+		{wsfed.Event["session_revoked"], "L-a1"},
+		{wsfed.Event["account_disabled"], "L-a1,L-a2"},
+		{wsfed.Event["credential_compromise"], "L-a1,L-a2"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.event[strings.LastIndex(tc.event, "/")+1:], func(t *testing.T) {
+			stub := newStub(t)
+			var ended []string
+			receiver, err := wsfed.NewSignalsReceiver(stub.server.URL, func(ids []string, _ *wsfed.SignalEvent) error {
+				ended = append(ended, ids...)
+				return nil
+			}, &wsfed.ReceiverOptions{PollIntervalMs: 60000, Log: &memLog{}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := receiver.Start(); err != nil {
+				t.Fatal(err)
+			}
+			receiver.Stop()
+			receiver.Track("L-a1", loginOf("alice", "IDP-A1"), nil)
+			receiver.Track("L-a2", loginOf("alice", "IDP-A2"), nil)
+			receiver.Track("L-b1", loginOf("bob", "IDP-B1"), nil)
+			subject := map[string]any{"format": "complex", "user": map[string]any{"format": "iss_sub", "iss": stub.server.URL, "sub": "urn:uuid:alice"}, "session": map[string]any{"format": "opaque", "id": "IDP-A1"}}
+			stub.put(tc.event, subject, map[string]any{"credential_type": "password"}, nil, "", "")
+			if _, err := receiver.PollOnce(); err != nil {
+				t.Fatal(err)
+			}
+			sort.Strings(ended)
+			if strings.Join(ended, ",") != tc.want {
+				t.Fatalf("ended %v, want %s", ended, tc.want)
+			}
+		})
+	}
+}
+
+// An account-wide event that names only a provider session ends every
+// session of the person filed under it, plus the provider session's own;
+// session-revoked ends only the one session.
+func TestSessionOnlySubjectFindsTheOwner(t *testing.T) {
+	cases := []struct {
+		name, event, sid, want string
+	}{
+		{"account-disabled", wsfed.Event["account_disabled"], "IDP-A1", "L-a1,L-a2"},
+		{"no-owner", wsfed.Event["account_disabled"], "IDP-N", "L-n1,L-n2"},
+		{"session-revoked", wsfed.Event["session_revoked"], "IDP-A1", "L-a1"},
+		{"mixed", wsfed.Event["account_disabled"], "IDP-X", "L-c1,L-c2,L-x1"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			stub := newStub(t)
+			var ended []string
+			receiver, err := wsfed.NewSignalsReceiver(stub.server.URL, func(ids []string, _ *wsfed.SignalEvent) error {
+				ended = append(ended, ids...)
+				return nil
+			}, &wsfed.ReceiverOptions{PollIntervalMs: 60000, Log: &memLog{}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := receiver.Start(); err != nil {
+				t.Fatal(err)
+			}
+			receiver.Stop()
+			receiver.Track("L-a1", loginOf("alice", "IDP-A1"), nil)
+			receiver.Track("L-a2", loginOf("alice", "IDP-A2"), nil)
+			receiver.Track("L-b1", loginOf("bob", "IDP-B1"), nil)
+			// One owned and one owner-less session under one sid: the
+			// owner's every session ends, and the owner-less one too.
+			receiver.Track("L-c1", loginOf("carol", "IDP-X"), nil)
+			receiver.Track("L-c2", loginOf("carol", "IDP-C2"), nil)
+			for id, sid := range map[string]string{"L-n1": "IDP-N", "L-n2": "IDP-N", "L-n3": "IDP-M", "L-x1": "IDP-X"} {
+				sid := sid
+				receiver.Track(id, &wsfed.Login{SessionIndex: &sid}, nil)
+			}
+			subject := map[string]any{"format": "complex", "session": map[string]any{"format": "opaque", "id": tc.sid}}
+			stub.put(tc.event, subject, nil, nil, "", "")
+			if _, err := receiver.PollOnce(); err != nil {
+				t.Fatal(err)
+			}
+			sort.Strings(ended)
+			if strings.Join(ended, ",") != tc.want {
+				t.Fatalf("ended %v, want %s", ended, tc.want)
+			}
+		})
+	}
+}
+
+// A SET whose iat is well before a sign-in does not end that session.
+func TestAnEventDoesNotEndALaterSession(t *testing.T) {
+	stub := newStub(t)
+	var ended []string
+	receiver, err := wsfed.NewSignalsReceiver(stub.server.URL, func(ids []string, _ *wsfed.SignalEvent) error {
+		ended = append(ended, ids...)
+		return nil
+	}, &wsfed.ReceiverOptions{PollIntervalMs: 60000, Log: &memLog{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := receiver.Start(); err != nil {
+		t.Fatal(err)
+	}
+	receiver.Stop()
+	receiver.Track("L-a1", loginOf("alice", "IDP-A1"), nil)
+	subject := map[string]any{"format": "iss_sub", "iss": stub.server.URL, "sub": "urn:uuid:alice"}
+	stub.put(wsfed.Event["account_disabled"], subject, map[string]any{"set_iat": time.Now().Add(-time.Hour).Unix()}, nil, "", "")
+	if _, err := receiver.PollOnce(); err != nil {
+		t.Fatal(err)
+	}
+	if len(ended) != 0 || !receiver.IsTracked("L-a1") {
+		t.Fatalf("a session created after the event was ended: %v", ended)
+	}
+}
+
+// The library's own removals run before onEndSessions: the callback finds
+// the sessions already untracked, and one that panics or fails still
+// leaves them untracked and the SET acknowledged.
+func TestRemovalsComeBeforeTheCallback(t *testing.T) {
+	for _, mode := range []string{"observe", "panic", "error"} {
+		t.Run(mode, func(t *testing.T) {
+			stub := newStub(t)
+			var receiver *wsfed.SignalsReceiver
+			stillTracked := -1
+			var err error
+			receiver, err = wsfed.NewSignalsReceiver(stub.server.URL, func(ids []string, _ *wsfed.SignalEvent) error {
+				stillTracked = 0
+				for _, id := range ids {
+					if receiver.IsTracked(id) {
+						stillTracked++
+					}
+				}
+				switch mode {
+				case "panic":
+					panic("the application failed")
+				case "error":
+					return fmt.Errorf("the application failed")
+				}
+				return nil
+			}, &wsfed.ReceiverOptions{PollIntervalMs: 60000, Log: &memLog{}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := receiver.Start(); err != nil {
+				t.Fatal(err)
+			}
+			receiver.Stop()
+			receiver.Track("L-a1", loginOf("alice", "IDP-A1"), nil)
+			receiver.Track("L-a2", loginOf("alice", "IDP-A2"), nil)
+			subject := map[string]any{"format": "iss_sub", "iss": stub.server.URL, "sub": "urn:uuid:alice"}
+			jti := stub.put(wsfed.Event["account_disabled"], subject, nil, nil, "", "")
+			if _, err := receiver.PollOnce(); err != nil {
+				t.Fatal(err)
+			}
+			if stillTracked != 0 {
+				t.Fatalf("the callback ran with %d sessions still tracked", stillTracked)
+			}
+			if receiver.IsTracked("L-a1") || receiver.IsTracked("L-a2") {
+				t.Fatal("a session was kept")
+			}
+			if _, err := receiver.PollOnce(); err != nil {
+				t.Fatal(err)
+			}
+			stub.mu.Lock()
+			acked := has(stub.acked, jti)
+			stub.mu.Unlock()
+			if !acked {
+				t.Fatal("the SET was not acknowledged")
+			}
+		})
+	}
+}
+
+// When an event's sessions were all created after it, nothing is ended:
+// onEndSessions is not called and the event is not marked ended.
+func TestNothingEndedCallsNoCallback(t *testing.T) {
+	stub := newStub(t)
+	calls := 0
+	receiver, err := wsfed.NewSignalsReceiver(stub.server.URL, func(ids []string, _ *wsfed.SignalEvent) error {
+		calls++
+		return nil
+	}, &wsfed.ReceiverOptions{PollIntervalMs: 60000, Log: &memLog{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var seen []*wsfed.SignalEvent
+	receiver.On("*", func(event *wsfed.SignalEvent) error {
+		seen = append(seen, event)
+		return nil
+	})
+	if err := receiver.Start(); err != nil {
+		t.Fatal(err)
+	}
+	receiver.Stop()
+	receiver.Track("L-new", loginOf("alice", "IDP-new"), nil)
+	subject := map[string]any{"format": "iss_sub", "iss": stub.server.URL, "sub": "urn:uuid:alice"}
+	stub.put(wsfed.Event["account_disabled"], subject, map[string]any{"set_iat": time.Now().Add(-10 * time.Minute).Unix()}, nil, "", "")
+	if _, err := receiver.PollOnce(); err != nil {
+		t.Fatal(err)
+	}
+	if calls != 0 || len(seen) != 1 || seen[0].Ended || len(seen[0].Sessions) != 0 {
+		t.Fatalf("calls %d, seen %d", calls, len(seen))
+	}
+	if !receiver.IsTracked("L-new") {
+		t.Fatal("a session created after the event was removed")
+	}
 }
