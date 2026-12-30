@@ -281,15 +281,17 @@ func (r *SignalsReceiver) forget(localID string) {
 
 // forgetCreatedBy is forget for a session created at or before cutoff
 // only (the zero time: any). It says whether a session held was removed:
-// false when none was held, or the one held was created after cutoff.
+// false when none was held, the one held was created after cutoff, or its
+// slot did not open (it is removed, and is not reported as ended).
 func (r *SignalsReceiver) forgetCreatedBy(localID string, cutoff time.Time) bool {
 	session, opened, held, later := r.index.takeCreatedBy(localID, cutoff)
 	if !held || later {
 		return false
 	}
 	if !opened {
-		// Removed, though it did not open: no subject to update.
-		return true
+		// Removed, though it did not open: no subject to update, and not
+		// one this event is reported to have ended.
+		return false
 	}
 	// The check for the person's other sessions and the Remove Subject are
 	// one step under the person's lock, which Track's Add Subject takes

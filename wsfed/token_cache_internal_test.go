@@ -380,13 +380,16 @@ func TestTakeCreatedByIsOneStep(t *testing.T) {
 		set("x", cutoff.Add(-time.Minute))
 		var wg sync.WaitGroup
 		var takenLate atomic.Bool
+		start := make(chan struct{})
 		wg.Add(2)
 		go func() {
 			defer wg.Done()
+			<-start
 			set("x", cutoff.Add(time.Minute))
 		}()
 		go func() {
 			defer wg.Done()
+			<-start
 			index.mu.Lock()
 			value, held := index.sessions[index.seal.slot("local\x00x")]
 			lateBefore := held && value.createdAt.After(cutoff)
@@ -395,10 +398,39 @@ func TestTakeCreatedByIsOneStep(t *testing.T) {
 				takenLate.Store(true)
 			}
 		}()
+		// Both begin together.
+		close(start)
 		wg.Wait()
 		if takenLate.Load() {
 			t.Fatal("a session created after the cut-off was taken")
 		}
 		index.Take("x")
+	}
+}
+
+// A session slot that does not open is removed when an event ends it, and
+// is not reported as ended; TakeCreatedBy answers held with an empty
+// Session.
+func TestForgetCreatedByDoesNotReportASlotThatDoesNotOpen(t *testing.T) {
+	index := NewMemorySessionIndex(0)
+	index.addAt(Session{LocalID: "L-bad", Person: "alice"}, time.Now().UTC().Add(-time.Minute))
+	index.mu.Lock()
+	box := index.sessions[index.seal.slot("local\x00L-bad")].box
+	box[len(box)-1] ^= 0xff
+	index.mu.Unlock()
+	r := &SignalsReceiver{index: index}
+	if r.forgetCreatedBy("L-bad", time.Now().UTC()) {
+		t.Fatal("a slot that does not open was reported as ended")
+	}
+	if index.Contains("L-bad") {
+		t.Fatal("a slot that does not open was kept")
+	}
+	index.addAt(Session{LocalID: "L-bad2", Person: "alice"}, time.Now().UTC().Add(-time.Minute))
+	index.mu.Lock()
+	box = index.sessions[index.seal.slot("local\x00L-bad2")].box
+	box[len(box)-1] ^= 0xff
+	index.mu.Unlock()
+	if session, held, later := index.TakeCreatedBy("L-bad2", time.Now().UTC()); !held || later || session.LocalID != "" {
+		t.Fatalf("held %v later %v session %+v", held, later, session)
 	}
 }

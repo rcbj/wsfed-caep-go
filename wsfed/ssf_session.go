@@ -357,7 +357,8 @@ func (s *MemorySessionIndex) Take(localID string) (Session, bool) {
 // step under the index lock, so a session tracked again meanwhile with a
 // later creation time is never taken. held says a session was held under
 // localID (and, unless later, was removed, even one that did not open);
-// later says it was created after cutoff and was kept.
+// later says it was created after cutoff and was kept. A slot that does not
+// open is removed and answers held true with an empty Session.
 func (s *MemorySessionIndex) TakeCreatedBy(localID string, cutoff time.Time) (session Session, held bool, later bool) {
 	session, _, held, later = s.takeCreatedBy(localID, cutoff)
 	return session, held, later
