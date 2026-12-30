@@ -977,15 +977,22 @@ func (r *SignalsReceiver) handle(jti, token string) error {
 			event.Txn = &txn
 		}
 		if ends {
-			if err := r.onEnd(sessions, event); err != nil {
-				r.log.Error(fmt.Sprintf("ssf: onEndSessions threw for %s (SET %s is still acknowledged): %v", eventType, jti, err))
-				event.Ended = false
+			// The library's own removals come first, so a callback that
+			// fails or panics cannot leave a session the event ended. Either
+			// is logged, and the SET is still acknowledged.
+			for _, localID := range sessions {
+				r.forget(localID)
 			}
-			if event.Ended {
-				for _, localID := range sessions {
-					r.forget(localID)
+			func() {
+				defer func() {
+					if recovered := recover(); recovered != nil {
+						r.log.Error(fmt.Sprintf("ssf: onEndSessions panicked for %s (SET %s is still acknowledged): %v", eventType, jti, recovered))
+					}
+				}()
+				if err := r.onEnd(sessions, event); err != nil {
+					r.log.Error(fmt.Sprintf("ssf: onEndSessions threw for %s (SET %s is still acknowledged): %v", eventType, jti, err))
 				}
-			}
+			}()
 		}
 		r.mu.Lock()
 		handlers := append([]HandlerFunc{}, r.handlers[eventType]...)

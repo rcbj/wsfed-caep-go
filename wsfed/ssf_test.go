@@ -506,3 +506,61 @@ func TestAccountEventsEndEverySession(t *testing.T) {
 		})
 	}
 }
+
+// The library's own removals run before onEndSessions: the callback finds
+// the sessions already untracked, and one that panics or fails still
+// leaves them untracked and the SET acknowledged.
+func TestRemovalsComeBeforeTheCallback(t *testing.T) {
+	for _, mode := range []string{"observe", "panic", "error"} {
+		t.Run(mode, func(t *testing.T) {
+			stub := newStub(t)
+			var receiver *wsfed.SignalsReceiver
+			stillTracked := -1
+			var err error
+			receiver, err = wsfed.NewSignalsReceiver(stub.server.URL, func(ids []string, _ *wsfed.SignalEvent) error {
+				stillTracked = 0
+				for _, id := range ids {
+					if receiver.IsTracked(id) {
+						stillTracked++
+					}
+				}
+				switch mode {
+				case "panic":
+					panic("the application failed")
+				case "error":
+					return fmt.Errorf("the application failed")
+				}
+				return nil
+			}, &wsfed.ReceiverOptions{PollIntervalMs: 60000, Log: &memLog{}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := receiver.Start(); err != nil {
+				t.Fatal(err)
+			}
+			receiver.Stop()
+			receiver.Track("L-a1", loginOf("alice", "IDP-A1"), nil)
+			receiver.Track("L-a2", loginOf("alice", "IDP-A2"), nil)
+			subject := map[string]any{"format": "iss_sub", "iss": stub.server.URL, "sub": "urn:uuid:alice"}
+			jti := stub.put(wsfed.Event["account_disabled"], subject, nil, nil, "", "")
+			if _, err := receiver.PollOnce(); err != nil {
+				t.Fatal(err)
+			}
+			if stillTracked != 0 {
+				t.Fatalf("the callback ran with %d sessions still tracked", stillTracked)
+			}
+			if receiver.IsTracked("L-a1") || receiver.IsTracked("L-a2") {
+				t.Fatal("a session was kept")
+			}
+			if _, err := receiver.PollOnce(); err != nil {
+				t.Fatal(err)
+			}
+			stub.mu.Lock()
+			acked := has(stub.acked, jti)
+			stub.mu.Unlock()
+			if !acked {
+				t.Fatal("the SET was not acknowledged")
+			}
+		})
+	}
+}
