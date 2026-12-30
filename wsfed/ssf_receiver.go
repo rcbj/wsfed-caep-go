@@ -227,7 +227,8 @@ func (r *SignalsReceiver) EventsRequested() []string {
 	return append([]string{}, r.eventsRequested...)
 }
 
-// IsTracked reports a session that is tracked and not past its expiry.
+// IsTracked reports a session that is tracked, not past its expiry, and
+// within the index's idle timeout and absolute lifetime (SetLifetimes).
 func (r *SignalsReceiver) IsTracked(localID string) bool {
 	if r == nil {
 		return false
@@ -275,9 +276,20 @@ func (r *SignalsReceiver) Track(localID string, login *Login, expiresAt *time.Ti
 func (r *SignalsReceiver) Untrack(localID string) { r.forget(localID) }
 
 func (r *SignalsReceiver) forget(localID string) {
-	session, ok := r.index.Take(localID)
-	if !ok {
-		return
+	r.forgetCreatedBy(localID, time.Time{})
+}
+
+// forgetCreatedBy is forget for a session created at or before cutoff
+// only (the zero time: any). It says whether a session held was removed:
+// false when none was held, or the one held was created after cutoff.
+func (r *SignalsReceiver) forgetCreatedBy(localID string, cutoff time.Time) bool {
+	session, opened, held, later := r.index.takeCreatedBy(localID, cutoff)
+	if !held || later {
+		return false
+	}
+	if !opened {
+		// Removed, though it did not open: no subject to update.
+		return true
 	}
 	// The check for the person's other sessions and the Remove Subject are
 	// one step under the person's lock, which Track's Add Subject takes
@@ -294,6 +306,7 @@ func (r *SignalsReceiver) forget(localID string) {
 	if len(others) == 0 {
 		r.subjectCall(false, session)
 	}
+	return true
 }
 
 type subjectLock struct {
@@ -958,6 +971,7 @@ func (r *SignalsReceiver) handle(jti, token string) error {
 	if !ok || len(events) == 0 {
 		return fail("validation", "the SET carries no events")
 	}
+	cutoff := revocationCutoff(payload["iat"], time.Now().UTC())
 	for eventType, body := range events {
 		var sub any
 		if payload["sub_id"] != nil {
@@ -966,7 +980,7 @@ func (r *SignalsReceiver) handle(jti, token string) error {
 			sub = item["subject"]
 		}
 		subject := SubjectOf(sub, issuer)
-		sessions := r.sessionsFor(eventType, subject)
+		sessions := r.index.createdBy(r.sessionsFor(eventType, subject), cutoff)
 		ends := contains(r.endOn, eventType) && len(sessions) > 0
 		event := &SignalEvent{Type: eventType, Payload: body, Subject: subject, JTI: jti, Sessions: sessions, Ended: ends}
 		if n, ok := payload["iat"].(float64); ok {
@@ -976,15 +990,32 @@ func (r *SignalsReceiver) handle(jti, token string) error {
 			event.Txn = &txn
 		}
 		if ends {
-			if err := r.onEnd(sessions, event); err != nil {
-				r.log.Error(fmt.Sprintf("ssf: onEndSessions threw for %s (SET %s is still acknowledged): %v", eventType, jti, err))
-				event.Ended = false
-			}
-			if event.Ended {
-				for _, localID := range sessions {
-					r.forget(localID)
+			// The library's own removals come first, so a callback that
+			// fails or panics cannot leave a session the event ended. Either
+			// is logged, and the SET is still acknowledged.
+			// Each is taken only if it is still a session created by the
+			// cut-off, checked under the index lock as it is taken.
+			ended := make([]string, 0, len(sessions))
+			for _, localID := range sessions {
+				if r.forgetCreatedBy(localID, cutoff) {
+					ended = append(ended, localID)
 				}
 			}
+			sessions = ended
+			event.Sessions = ended
+			event.Ended = len(ended) > 0
+		}
+		if ends && event.Ended {
+			func() {
+				defer func() {
+					if recovered := recover(); recovered != nil {
+						r.log.Error(fmt.Sprintf("ssf: onEndSessions panicked for %s (SET %s is still acknowledged): %v", eventType, jti, recovered))
+					}
+				}()
+				if err := r.onEnd(sessions, event); err != nil {
+					r.log.Error(fmt.Sprintf("ssf: onEndSessions threw for %s (SET %s is still acknowledged): %v", eventType, jti, err))
+				}
+			}()
 		}
 		r.mu.Lock()
 		handlers := append([]HandlerFunc{}, r.handlers[eventType]...)
@@ -1010,11 +1041,36 @@ func (r *SignalsReceiver) sessionsFor(eventType string, subject map[string]strin
 	if eventType == Event["verification"] || eventType == Event["stream_updated"] {
 		return nil
 	}
-	if subject["idp_session"] != "" {
-		found := r.index.ByIdPSession(subject["idp_session"])
-		if len(found) > 0 || eventType == Event["session_revoked"] {
-			return found
+	// Only CAEP session-revoked is about one provider session. Every other
+	// event is about the person, and ends all of their sessions even when
+	// the subject also names one; the session is used for those only when
+	// the subject names nothing else.
+	if subject["idp_session"] != "" && eventType == Event["session_revoked"] {
+		return r.index.ByIdPSession(subject["idp_session"])
+	}
+	if subject["idp_session"] != "" && subject["person"] == "" && subject["email"] == "" {
+		// An account-wide event that names only a provider session ends
+		// every session of the people whose sessions are filed under it,
+		// plus the provider session's own (those with no owner).
+		persons, emails := r.index.ownersOfIdPSession(subject["idp_session"])
+		seen := map[string]bool{}
+		var out []string
+		add := func(ids []string) {
+			for _, id := range ids {
+				if !seen[id] {
+					seen[id] = true
+					out = append(out, id)
+				}
+			}
 		}
+		for _, person := range persons {
+			add(r.index.ByPerson(person))
+		}
+		for _, email := range emails {
+			add(r.index.ByEmail(email))
+		}
+		add(r.index.ByIdPSession(subject["idp_session"]))
+		return out
 	}
 	if subject["person"] != "" {
 		return r.index.ByPerson(subject["person"])
@@ -1023,6 +1079,32 @@ func (r *SignalsReceiver) sessionsFor(eventType string, subject map[string]strin
 		return r.index.ByEmail(subject["email"])
 	}
 	return nil
+}
+
+// revocationSkew is how long after an event's time a session may have been
+// created and still be one the event ends.
+const revocationSkew = 60 * time.Second
+
+// revocationCutoff is the latest creation time of a session a SET ends: the
+// earlier of its iat and its arrival, and a minute of skew. A sign-in after
+// the event is not one it names.
+func revocationCutoff(iat any, now time.Time) time.Time {
+	cutoff := now.Add(revocationSkew)
+	var at float64
+	switch typed := iat.(type) {
+	case float64:
+		at = typed
+	case int:
+		at = float64(typed)
+	case int64:
+		at = float64(typed)
+	}
+	// The iat is used only when it is before the arrival, compared as a
+	// number before any conversion, so an iat out of range cannot wrap.
+	if at > 0 && at < float64(now.Unix()) {
+		cutoff = time.Unix(int64(at), 0).UTC().Add(revocationSkew)
+	}
+	return cutoff
 }
 
 func contains(list []string, value string) bool {
